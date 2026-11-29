@@ -4,11 +4,21 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.3.9`（整合 MooshieUI 2.4.11）；實際公開發布狀態以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.3.9 適配 `2.4.11`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.3.10`（整合 MooshieUI 2.4.13）；實際公開發布狀態以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.3.10 適配 `2.4.13`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.3.10] — 2026-11-29（整合 MooshieUI 2.4.13）
+
+- **本輪僅做上游升版及既有模組整合**：基底 2.4.11 → 2.4.13，四個 source-level 模組與上游功能並存，沒有將新版 Prompt Assistant Danbooru RAG 或 NovelAI 擴圖／重繪另接入自訂模組。
+- **LoRA Manager 1.5.1**：沿用多重分類、作品篩選及資訊管理；新增本地封面優先載入、獨立限流佇列、快取及圖片失敗重試。
+- **Prompt Generator 1.2.0**：保留 Ollama 提示詞生成、翻譯及模型選擇；加入結果套用到既有生圖分頁、替換／追加、還原及最近 20 筆雙語歷史。
+- **TAG Manager 1.0.1、Creative Tools 0.5.0**：保持既有功能。Creative Tools 08／11／22／31／40 移植與已完成的修正一併保留，尚非完整功能驗收通過。
+- **Module Manager 0.3.10**：允許已安裝 2.4.11 升級至 2.4.13，保留雜湊驗證、EXE 備份、修復／還原、單獨更新管理器及正式安裝包更新。
+- **本地建置與部署實測**：Vite／i18n／portals／Svelte 檢查通過；Prompt／LoRA 邏輯測試 8／8；Rust/Tauri production Release 建置完成，EXE 版號 2.4.13、SHA256 `19003FF5F70A072200A8A0717F691FDB1D545D326CBEE52E457037796F9A5D5E`；B 包與更新清單雜湊一致，28 個必要 ComfyUI 節點檢查成功；正式電腦安裝至 2.4.13，管理器更新至 0.3.10，舊版備份完整保留；正式 GUI 已開啟。
+- **尚未宣稱完成**：四個模組每項操作的完整 GUI／生圖驗收、跨機乾淨安裝與 Creative Tools 模型品質問題；ComfyUI、模型、LoRA 權重及個人設定未因本輪升級被替換。
 
 ## [0.3.9] — 2026-11-27（整合 MooshieUI 2.4.11；GitHub 版本 v0.3.9-mooshieui-2.4.11）
 

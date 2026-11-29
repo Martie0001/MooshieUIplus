@@ -222,9 +222,20 @@ function Overwrite-Modules([string]$id) {
   $gallery = Join-Path $source "src\lib\components\generation\LoraGallery.svelte"
   $isClean = -not ((Get-Content -LiteralPath $gallery -Raw -Encoding UTF8).Contains("import LoraFilterBar"))
   if ($isClean) {
-    Write-Host "全新官方原始碼：套用 MooshieUI 2.3.49 整合基準補丁。"
+    Write-Host "全新官方原始碼：套用 MooshieUI $sourceVersion 對應的整合補丁。"
     & node (Join-Path $root "module-manager\install-clean.mjs") $source
     if ($LASTEXITCODE -ne 0) { throw "乾淨安裝失敗，已停止建置與覆蓋。" }
+  } elseif ($sourceVersion -eq "2.4.13") {
+    # Historical per-module installers target earlier upstream versions.
+    # A 2.4.13 source must already match the verified full integration;
+    # never run those old installers over updated upstream code.
+    $patch = Join-Path $root "module-manager\integrated-2.4.13.patch"
+    if (-not (Test-Path -LiteralPath $patch)) { throw "缺少 2.4.13 整合補丁，拒絕跨版重套。" }
+    & git -C $source apply --reverse --check $patch 2>$null
+    if ($LASTEXITCODE -ne 0) {
+      throw "2.4.13 原始碼與已驗證的整合補丁不同；為避免覆蓋上游變更，已停止。"
+    }
+    Write-Host "MooshieUI 2.4.13 已含四個既有模組，省略舊版安裝腳本。"
   } else {
     foreach ($m in $installers) {
       $script = Join-Path (Join-Path $root (Get-ModuleFolder $m)) "dev\install.mjs"

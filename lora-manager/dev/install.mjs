@@ -12,6 +12,10 @@ const source = path.resolve(process.argv[2] ?? path.join(here, "../../source"));
 const packageFile = path.join(source, "package.json");
 if (!fs.existsSync(packageFile)) throw Error("Missing MooshieUI source");
 const version = JSON.parse(fs.readFileSync(packageFile, "utf8")).version;
+if (version === "2.4.11") {
+  execFileSync(process.execPath, [path.join(here, "install-loading-v2.4.11.mjs"), source, ...process.argv.slice(3)], { stdio: "inherit" });
+  process.exit(0);
+}
 if (!["2.3.45", "2.3.49"].includes(version)) throw Error("LoRA 資訊管理未適配此版原始碼，拒絕跨版覆蓋：" + version);
 
 const bottomPath = path.join(source, "src/lib/components/generation/BottomPanel.svelte");

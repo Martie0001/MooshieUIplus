@@ -1,0 +1,605 @@
+diff --git a/src/lib/components/generation/CreativeComicEditor.svelte b/src/lib/components/generation/CreativeComicEditor.svelte
+index 8343d52..e277a1a 100644
+--- a/src/lib/components/generation/CreativeComicEditor.svelte
++++ b/src/lib/components/generation/CreativeComicEditor.svelte
+@@ -75,9 +75,15 @@
+   }
+   function changeLayout(value: Layout) {
+     if (layout === value) return;
+-    if (bubbles.length && !window.confirm("變更版型會清空目前的對話框，圖片會依原順序保留。確定變更？")) return;
++    const count = sizes[value].cols * sizes[value].rows;
++    const discarded = panels.slice(count).filter(panel => !!panel.src).length;
++    const losses = [
++      discarded ? `移除超出新格數的 ${discarded} 張圖片` : "",
++      bubbles.length ? `清空 ${bubbles.length} 個對話框` : "",
++    ].filter(Boolean);
++    if (losses.length && !window.confirm(`變更版型將${losses.join("，")}。其他圖片依原順序保留。確定變更？`)) return;
+     layout = value;
+-    panels = Array.from({ length: sizes[value].cols * sizes[value].rows }, (_, i) => panels[i] ?? emptyPanel());
++    panels = Array.from({ length: count }, (_, i) => panels[i] ?? emptyPanel());
+     bubbles = [];
+     bubbleId = null;
+     panelIndex = Math.min(panelIndex, panels.length - 1);
+@@ -247,9 +253,12 @@
+     if (d.panels.length !== sizes[d.layout].cols * sizes[d.layout].rows || d.bubbles.length > 300) throw new Error("草稿圖層數量不正確");
+     for (const p of d.panels) {
+       if (p.src !== null && (typeof p.src !== "string" || !/^data:image\/(png|jpeg|webp);base64,/.test(p.src))) throw new Error("草稿圖片格式不支援");
+-      if (![p.zoom, p.dx, p.dy].every(Number.isFinite)) throw new Error("草稿座標不正確");
++      if (![p.zoom, p.dx, p.dy].every(Number.isFinite) || p.zoom < 1 || p.zoom > 3) throw new Error("草稿圖片縮放或座標不正確");
+     }
++    const ids = new Set<number>();
+     for (const b of d.bubbles) {
++      if (!b || !Number.isSafeInteger(b.id) || b.id < 1 || ids.has(b.id)) throw new Error("草稿對話框識別碼不正確");
++      ids.add(b.id);
+       if (!styles.some(s => s.id === b.style) || typeof b.text !== "string" || b.text.length > 5000 || ![b.x,b.y,b.w,b.h,b.fontSize,b.id].every(Number.isFinite) || b.w < 20 || b.h < 20 || !["left","right","none"].includes(b.tail)) throw new Error("草稿對話框格式不正確");
+     }
+     return d;
+@@ -403,7 +412,7 @@
+   <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[230px_minmax(0,1fr)_240px]">
+     <aside class="space-y-4 rounded-xl border border-neutral-700 bg-neutral-900/70 p-3 text-xs">
+       <div class="space-y-2"><label for="comic-layout" class="font-semibold">01　漫畫版型</label>
+-        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} disabled={loading} onchange={e => changeLayout(e.currentTarget.value as Layout)}>
++        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} disabled={loading} onchange={e => { changeLayout(e.currentTarget.value as Layout); e.currentTarget.value = layout; }}>
+           {#each layouts as item}<option value={item.id}>{item.label}</option>{/each}
+         </select>
+       </div>
+diff --git a/src/lib/components/generation/CreativePoseEditor.svelte b/src/lib/components/generation/CreativePoseEditor.svelte
+index 860dcaf..a383d8c 100644
+--- a/src/lib/components/generation/CreativePoseEditor.svelte
++++ b/src/lib/components/generation/CreativePoseEditor.svelte
+@@ -122,7 +122,7 @@
+   }
+ 
+   async function detectPhoto() {
+-    if (!sourceUrl || busy || detecting) return;
++    if (!sourceUrl || !sourceSize || busy || detecting || applying) return;
+     detecting = true;
+     message = null;
+     try {
+@@ -231,17 +231,17 @@
+   <div class="space-y-3">
+     <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3">
+       <h3 class="text-sm font-semibold">02　來源與匯入</h3>
+-      <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800" onclick={onPickImage}>從圖庫選照片</button>
++      <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800" disabled={busy || detecting || applying} onclick={onPickImage}>從圖庫選照片</button>
+       <label class="block text-xs">本地參考照片
+-        <input class="mt-1 block w-full text-xs" type="file" accept="image/png,image/jpeg,image/webp"
++        <input class="mt-1 block w-full text-xs" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || detecting || applying}
+           onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); event.currentTarget.value = ""; }} />
+       </label>
+       <label class="block text-xs">匯入 OpenPose 關節 JSON（COCO-18／BODY-25）
+-        <input class="mt-1 block w-full text-xs" type="file" accept=".json,application/json"
++        <input class="mt-1 block w-full text-xs" type="file" accept=".json,application/json" disabled={busy || detecting || applying}
+           onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void importJson(file); event.currentTarget.value = ""; }} />
+       </label>
+       <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800 disabled:opacity-40"
+-        disabled={!sourceUrl || busy || detecting} onclick={detectPhoto}>
++        disabled={!sourceUrl || !sourceSize || busy || detecting || applying} onclick={detectPhoto}>
+         {detecting ? "正在辨識人物關節…" : "從照片辨識可編輯骨架"}
+       </button>
+       <p class="text-xs text-neutral-400">從照片辨識會將關節對齊等比例顯示的參考圖，沒有拍到的身體部位可選擇補點並手動調整。辨識失敗不會覆蓋目前骨架。</p>
+@@ -275,14 +275,14 @@
+ 
+     <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3">
+       <h3 class="text-sm font-semibold">04　交接至原生生圖</h3>
+-      <p class="text-xs text-neutral-400">輸出黑底彩色骨架 PNG，帶入原生 ControlNet 自訂模式。沿用目前模型、提示詞及其他生成參數，確認後再按「生成」。</p>
++      <p class="text-xs text-neutral-400">輸出黑底彩色骨架 PNG，帶入新的生圖工作分頁及原生 ControlNet 自訂模式。原工作分頁保留，確認設定後再按「生成」。</p>
+       {#if availability}
+         <p class="text-xs {canApply ? 'text-neutral-400' : 'text-amber-300'}">{availability}</p>
+       {/if}
+       {#if message}<p role="status" class="text-xs text-amber-300">{message}</p>{/if}
+       <button class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
+         disabled={!canApply || busy || applying || detecting || !people.some(p => p.visible)}
+-        onclick={apply}>{busy || applying ? "準備中…" : "帶入原生 OpenPose ControlNet"}</button>
++        onclick={apply}>{busy || applying ? "準備中…" : "帶入新生圖分頁（OpenPose）"}</button>
+     </section>
+   </div>
+ </div>
+diff --git a/src/lib/components/generation/CreativeToolsPanel.svelte b/src/lib/components/generation/CreativeToolsPanel.svelte
+index 7b664ec..835d1e5 100644
+--- a/src/lib/components/generation/CreativeToolsPanel.svelte
++++ b/src/lib/components/generation/CreativeToolsPanel.svelte
+@@ -25,6 +25,8 @@
+     sourceUrl?: string | null;
+     sourceSize?: { width: number; height: number } | null;
+     sourceLoading?: boolean;
++    resultUrl?: string | null;
++    jobId?: string | null;
+     busy?: boolean;
+     error?: string | null;
+     modelName?: string;
+@@ -52,7 +54,7 @@
+ 
+   let {
+     selected, hasImage, sourceUrl = null, sourceSize = null, sourceLoading = false,
+-    busy = false, error = null, modelName = "", localBackend = true, modelFamily = "",
++    resultUrl = null, jobId = null, busy = false, error = null, modelName = "", localBackend = true, modelFamily = "",
+     referenceImages = { character: null, outfit: null, style: null },
+     referenceUploading = null, referencePickTarget = "character",
+     onReferencePick, onReferenceLocal, onReferenceCopy, onReferenceClear, onReferenceApply,
+@@ -261,7 +263,7 @@
+       <button
+         aria-current={selected === tool.id ? "page" : undefined}
+         class="shrink-0 rounded-lg px-3 py-2 text-xs transition-colors {selected === tool.id ? 'bg-indigo-600 font-semibold text-white' : 'bg-neutral-800 hover:bg-neutral-700'}"
+-        onclick={() => onSelect(tool.id)}
++        disabled={busy || referenceUploading !== null} onclick={() => onSelect(tool.id)}
+       >{tool.title}</button>
+     {/each}
+   </nav>
+@@ -278,11 +280,11 @@
+         <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
+           <h3 class="font-semibold">01　來源圖片</h3>
+           <div class="flex flex-wrap items-center gap-3">
+-            <button class="rounded-lg border border-neutral-600 bg-neutral-800 px-3 py-2 text-xs hover:bg-neutral-700" onclick={onPickImage}>從圖庫選擇</button>
++            <button class="rounded-lg border border-neutral-600 bg-neutral-800 px-3 py-2 text-xs hover:bg-neutral-700 disabled:opacity-40" disabled={busy} onclick={onPickImage}>從圖庫選擇</button>
+             <label class="text-xs text-neutral-300">
+               本地上傳
+               <input class="mt-1 block w-full max-w-48 text-xs" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+-                onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); }} />
++                onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); event.currentTarget.value = ""; }} />
+             </label>
+           </div>
+           <div class="flex min-h-40 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-neutral-700 bg-neutral-950/50 p-3">
+@@ -391,7 +393,7 @@
+                       style={`left:${preview.geometry.left / preview.geometry.width * 100}%; top:${preview.geometry.top / preview.geometry.height * 100}%; width:${sourceSize.width / preview.geometry.width * 100}%; height:${sourceSize.height / preview.geometry.height * 100}%;`} />
+                   {/if}
+                 </div>
+-                <p class="mt-1 text-center text-xs text-neutral-500">灰色僅為介面標示，實際底圖使用原圖邊緣延續色；建立後須按「生成」。</p>
++                <p class="mt-1 text-center text-xs text-neutral-500">灰色僅為介面標示，實際底圖使用原圖邊緣延續色。</p>
+               </div>
+               <div class="space-y-1 text-xs text-neutral-300">
+                 <p>原始：{sourceSize.width} × {sourceSize.height} px</p>
+@@ -409,10 +411,17 @@
+         </section>
+         <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
+           <h3 class="font-semibold">04　執行</h3>
+-          <p class="text-xs text-neutral-400">先建立擴圖畫布及遮罩，再回到原生局部重繪頁確認提示詞並按「生成」。</p>
++          <p class="text-xs text-neutral-400">沿用目前生圖模型與提示詞，直接提交擴圖工作；不修改原工作分頁或覆蓋原始圖片。遮罩限制重新取樣區域，VAE 解碼仍可能使原圖像素略有差異。</p>
+           <button disabled={!usable || !preview.geometry} class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+-            onclick={() => onOutpaint(direction, amount, unit, outpaintDenoise)}>{busy ? "準備中…" : "建立擴圖畫布及遮罩"}</button>
++            onclick={() => onOutpaint(direction, amount, unit, outpaintDenoise)}>{busy ? (jobId ? "擴圖執行中…" : "準備中…") : "開始擴圖"}</button>
+         </section>
++        {#if resultUrl}
++          <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
++            <h3 class="font-semibold">05　擴圖結果</h3>
++            <img src={resultUrl} alt="本次擴圖結果" class="mx-auto max-h-96 w-full object-contain" />
++            <p class="text-xs text-neutral-400">本次結果已回傳圖庫，原始圖片保留。</p>
++          </section>
++        {/if}
+       {:else}
+         <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
+           <h3 class="font-semibold">03　後製預覽及執行</h3>
+@@ -422,13 +431,17 @@
+               <p class="text-xs text-neutral-300">原始圖片</p>
+             </div>
+             <div class="flex min-h-32 items-center justify-center rounded-lg border border-dashed border-neutral-700 bg-neutral-950/60 p-2">
+-              <p class="text-center text-xs text-neutral-500">處理後圖片會出現在原生圖庫，目前尚無結果</p>
++              {#if resultUrl}
++                <img src={resultUrl} alt="本次後製結果" class="max-h-48 w-full object-contain" />
++              {:else}
++                <p class="text-center text-xs text-neutral-500">尚無本次後製結果</p>
++              {/if}
+             </div>
+           </div>
+-          <p class="text-xs text-neutral-400">此步驟只會將已選的後製項目帶入原生流程，不會自動生成或覆蓋原圖。</p>
++          <p class="text-xs text-neutral-400">使用原生後製參數直接處理來源圖，跳過基礎以圖生圖重繪。結果保留於圖庫；原圖及目前工作分頁不變。放大若包含原生細化取樣，仍可能改變細節。</p>
+           <button disabled={!usable || (!postUpscale && !postFacefix)}
+             class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+-            onclick={() => onNativeUpscale(postFacefix, postUpscale)}>{busy ? "準備中…" : "帶入原生後製流程"}</button>
++            onclick={() => onNativeUpscale(postFacefix, postUpscale)}>{busy ? (jobId ? "後製執行中…" : "準備中…") : "開始後製"}</button>
+         </section>
+       {/if}
+     {:else if selected === "reference"}
+@@ -543,18 +556,18 @@
+         {#if referencePlan.plan && dependencyMessage}
+           <p role="status" class="text-xs {dependencyReady ? 'text-neutral-400' : 'text-amber-300'}">{dependencyMessage}</p>
+         {/if}
+-        <p class="text-xs text-neutral-400">按下後只帶入原生流程，請確認提示詞、模型與設定後再按「生成」。Anima 畫風轉換會依原生需求調整採樣器並停用 ControlNet／放大／臉修。</p>
++        <p class="text-xs text-neutral-400">帶入新的生圖工作分頁，保留原分頁。確認提示詞、模型與設定後再按「生成」。Anima 畫風轉換會在新分頁依原生需求調整採樣器並停用 ControlNet／放大／臉修。</p>
+         <button class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+           disabled={!localBackend || !modelName || busy || referenceUploading !== null || !referencePlan.plan || dependencyReady !== true}
+           onclick={() => onReferenceApply(referenceSettings)}>
+-          {busy || referenceUploading !== null ? "準備中…" : "帶入原生參考流程"}
++          {busy || referenceUploading !== null ? "準備中…" : "帶入新生圖分頁"}
+         </button>
+       </section>
+     {/if}
+     <!-- Keep the pose editor mounted while switching tools so edits are not discarded. -->
+     <div class={selected === "pose" ? "" : "hidden"}>
+-      <CreativePoseEditor width={poseWidth} height={poseHeight} {sourceUrl} {sourceSize} {busy}
+-        canApply={poseUsable} availability={poseAvailability}
++      <CreativePoseEditor width={poseWidth} height={poseHeight} {sourceUrl} {sourceSize} busy={busy || sourceLoading}
++        canApply={poseUsable && !sourceLoading} availability={poseAvailability}
+         {onPickImage} {onLocalImage} onDetect={onPoseDetect} onApply={onPoseApply} />
+     </div>
+     <!-- Keep the comic project mounted so switching tools retains unsaved edits. -->
+@@ -562,6 +575,9 @@
+       <CreativeComicEditor />
+     </div>
+ 
++    {#if jobId}
++      <p role="status" class="text-xs text-indigo-300">已提交本次工作，請查看原生生成佇列；完成後會顯示對應結果。</p>
++    {/if}
+     {#if error}
+       <p role="alert" class="rounded-lg border border-red-700/60 bg-red-950/30 p-3 text-xs text-red-300">{error}</p>
+     {/if}
+diff --git a/src/lib/components/generation/GenerationPage.svelte b/src/lib/components/generation/GenerationPage.svelte
+index fac6219..086c404 100644
+--- a/src/lib/components/generation/GenerationPage.svelte
++++ b/src/lib/components/generation/GenerationPage.svelte
+@@ -76,6 +76,9 @@
+   import { interrogateGalleryImage, interrogateImage } from "../../utils/api.js";
+   import { ipcListen, isTauri } from "../../utils/ipc.js";
+   import { progress } from "../../stores/progress.svelte.js";
++  import { submitGeneration } from "../../utils/generationSubmit.js";
++  import { generationTabs } from "../../stores/generationTabs.svelte.js";
++  import type { GenerationParams } from "../../types/index.js";
+   import {
+     isDroppableSection,
+     handleMetadataImport,
+@@ -94,6 +97,12 @@
+ 
+   const storageSuffix = mobileFriendly ? ".mobile" : ".desktop";
+   let creativeToolsOpen = $state(false);
++  let creativeToolsMounted = $state(false);
++  let creativeDisposed = false;
++  let creativeJobId = $state<string | null>(null);
++  let creativeResult = $state<OutputImage | null>(null);
++  let creativeResultTool = $state<CreativeTool | null>(null);
++  $effect(() => { if (creativeToolsOpen) creativeToolsMounted = true; });
+   let creativeTool = $state<CreativeTool>("outpaint");
+   let creativeSource = $state<OutputImage | null>(null);
+   let creativeLocalUrl = $state<string | null>(null);
+@@ -183,6 +192,10 @@
+   }
+ 
+   function selectCreativeReference(image: OutputImage, kind: ReferenceKind = creativeReferencePickTarget) {
++    if (creativeBusy || creativeReferenceUploading) {
++      gallery.showToast("創作工具正在處理，請稍後再更換參考圖。", "error");
++      return;
++    }
+     creativeReferencePickTarget = kind;
+     creativeTool = "reference";
+     creativeToolsOpen = true;
+@@ -213,6 +226,15 @@
+       creativeError = "請先選擇本地 ComfyUI 模型";
+       return;
+     }
++    const handoffTab = generationTabs.activeId;
++    const handoffCheckpoint = generation.checkpoint;
++    const handoffFamily = generation.modelFamily;
++    const openHandoffTab = () => {
++      if (generationTabs.activeId !== handoffTab || generation.checkpoint !== handoffCheckpoint || generation.modelFamily !== handoffFamily) {
++        throw new Error("目前工作分頁或模型已變更，請重新確認參考配置。");
++      }
++      generationTabs.newTab();
++    };
+     const names = {
+       character: creativeReferences.character?.name ?? null,
+       outfit: creativeReferences.outfit?.name ?? null,
+@@ -225,6 +247,7 @@
+       const primary = creativeReferences[plan.ordered[0]];
+       if (!primary) throw new Error("參考圖片未載入");
+       if (plan.route === "qwen_edit") {
++        openHandoffTab();
+         const previousMode = generation.mode;
+         const previousModePrompt = generation.positivePrompt;
+         generation.mode = "image_edit";
+@@ -248,12 +271,14 @@
+         if (!(await checkStyleTransferNodesReady())) {
+           throw new Error("Anima 風格轉換需要 Untwisting RoPE 與 ImageScaleToTotalPixelsX 節點，尚未確認可用");
+         }
++        openHandoffTab();
+         generation.mode = "txt2img";
+         await tick();
+         generation.styleReferenceImage = primary.name;
+         generation.styleTransferLowScaleEnd = 1 + settings.style.strength / 200;
+         generation.styleTransferEnabled = true;
+         generation.styleRefEnabled = false;
++        generation.guideImageEnabled = false;
+         generation.controlnetEnabled = false;
+         generation.upscaleEnabled = false;
+         generation.facefixEnabled = false;
+@@ -273,13 +298,16 @@
+           !(await checkNodeAvailable("IPAdapterUnifiedLoader"))) {
+           throw new Error("尚未偵測到 IPAdapterUnifiedLoader；請先於原生風格參考區安裝 IP-Adapter Plus");
+         }
++        openHandoffTab();
+         generation.mode = "txt2img";
+         await tick();
+         generation.styleRefImage = primary.name;
+         generation.styleRefImage2 = null;
+         generation.styleRefEnabled = true;
+-        if (plan.route === "anima_character") generation.styleTransferEnabled = false;
++        generation.styleTransferEnabled = false;
++        generation.guideImageEnabled = false;
+         if (plan.route === "anima_character") {
++          generation.animaRefMethod = "anima_ref_adapter";
+           generation.animaRefGuidance = 1 + settings.character.strength * 0.09;
+         } else {
+           generation.styleRefStrength = plan.nativeStrength ?? 0.6;
+@@ -288,7 +316,7 @@
+       }
+       generation.saveSettings();
+       creativeToolsOpen = false;
+-      gallery.showToast("08 參考圖片已帶入原生流程；確認設定後按「生成」。", "success");
++      gallery.showToast("08 參考圖片已帶入新的生圖分頁；原工作分頁保留，確認設定後按「生成」。", "success");
+     } catch (e) {
+       creativeError = e instanceof Error ? e.message : String(e);
+     } finally {
+@@ -320,6 +348,12 @@
+   }
+ 
+   function selectCreativeSource(image: OutputImage, tool: CreativeTool) {
++    if (creativeBusy || creativeReferenceUploading) {
++      gallery.showToast("創作工具正在處理，請在本次工作完成後更換圖片。", "error");
++      return;
++    }
++    creativeResult = null;
++    creativeResultTool = null;
+     if (creativeLocalUrl) URL.revokeObjectURL(creativeLocalUrl);
+     creativeLocalUrl = null;
+     creativeLocalBytes = null;
+@@ -341,7 +375,7 @@
+     }
+   });
+   async function creativeSelectLocal(file: File) {
+-    if (creativeBusy) return;
++    if (creativeBusy || creativeReferenceUploading) return;
+     creativeBusy = true;
+     creativeError = null;
+     const localUrl = URL.createObjectURL(file);
+@@ -351,6 +385,8 @@
+       creativeLocalUrl = localUrl;
+       creativeLocalBytes = bytes;
+       creativeSource = null;
++      creativeResult = null;
++      creativeResultTool = null;
+       void readCreativeSourceSize(null, bytes);
+     } catch (error) {
+       URL.revokeObjectURL(localUrl);
+@@ -359,48 +395,90 @@
+       creativeBusy = false;
+     }
+   }
++  /** Run only the selected image tool using a detached native generation request.
++   * The user's current work tab, model settings, and canvas stay intact.
++   */
++  function creativeImageParams(overrides: Partial<GenerationParams>): GenerationParams {
++    if (generation.isNovelAi || generation.mode === "video" || !generation.checkpoint) {
++      throw new Error("請先選擇本地 ComfyUI 圖片模型。");
++    }
++    return generation.toParams({
++      outsidePausedRun: true,
++      includeConditioningRegions: false,
++      overrides: {
++        batch_size: 1,
++        input_image: null,
++        mask_image: null,
++        grow_mask_by: 0,
++        refine_only: false,
++        upscale_enabled: false,
++        facefix_enabled: false,
++        save_pre_upscale_image: false,
++        controlnet: null,
++        style_ref_enabled: false,
++        style_transfer_enabled: false,
++        guide_image_enabled: false,
++        positive_regions: [],
++        detail_segments: [],
++        edit_reference_images: [],
++        moody_moss_hd: false,
++        moody_moss: undefined,
++        transparent_background: false,
++        self_correction: false,
++        ...overrides,
++      },
++    });
++  }
++
++  async function runCreativeImage(params: GenerationParams, tool: "outpaint" | "postprocess") {
++    if (creativeDisposed) return;
++    const id = await submitGeneration(params);
++    creativeJobId = id;
++    let leftQueueAt = 0;
++    while (!creativeDisposed) {
++      const pending = progress.pendingPrompts.some(p => p.promptId === id);
++      if (!pending && progress.takeFailed(id)) throw new Error("本次工作執行失敗，請查看原生生成佇列。原圖已保留。");
++      const image = gallery.sessionImages.find(i => i.prompt_id === id && !isVideoImage(i));
++      if (image && !pending) {
++        creativeResult = image;
++        creativeResultTool = tool;
++        gallery.showToast(tool === "outpaint" ? "擴圖完成" : "後製完成", "success");
++        return;
++      }
++      if (pending) leftQueueAt = 0;
++      else if (!leftQueueAt) leftQueueAt = Date.now();
++      else if (Date.now() - leftQueueAt > 60_000) {
++        throw new Error("未收到本次工作的圖片結果，請查看生成佇列及圖庫。");
++      }
++      await new Promise<void>(resolve => setTimeout(resolve, 300));
++    }
++  }
++
+   async function creativeToOutpaint(direction: OutpaintDirection, amount: number, unit: OutpaintAmountUnit, denoise: number) {
+     if ((!creativeSource && !creativeLocalBytes) || creativeBusy || creativeSourceLoading) return;
+     if (!creativeOutpaintBytes || !creativeSourceSize) {
+       creativeError = "尚未取得來源圖片尺寸，無法計算延伸範圍";
+       return;
+     }
+-    if (generation.isNovelAi || !generation.checkpoint) {
+-      creativeError = "請先選擇本地 ComfyUI 模型；NovelAI 模式目前不支援此工具。";
+-      return;
+-    }
+     creativeBusy = true;
+     creativeError = null;
+     try {
++      const params = creativeImageParams({ mode: "inpainting", denoise });
+       const prepared = await prepareOutpaint(creativeOutpaintBytes, direction, amount, unit);
+       const unique = Date.now();
+       const input = await uploadImageBytes(prepared.imageBytes, `creative_outpaint_${unique}.png`);
+       const mask = await uploadImageBytes(prepared.maskBytes, `creative_outpaint_mask_${unique}.png`);
+-      const normalized = await normalizeGenerationInputBytes(prepared.imageBytes, input.name, prepared.imageWidth * prepared.imageHeight);
+-      canvas.clearStaging();
+-      canvas.clearInpaintSession();
+-      // Finish the inpaint-mode transition before installing the prepared mask:
+-      // otherwise the canvas initialization can clear generation.maskImage.
+-      generation.mode = "inpainting";
+-      await tick();
+-      canvas.isCanvasMode = false;
+-      generation.width = prepared.imageWidth;
+-      generation.height = prepared.imageHeight;
+-      applyNormalizedImagePreview(normalized);
+-      generation.inputImage = input.name;
+-      generation.maskImage = mask.name;
+-      generation.creativeOutpaintDimensions = { width: prepared.imageWidth, height: prepared.imageHeight };
+-      // Apply the strength only while this exact Creative Tools mask is active.
+-      generation.creativeOutpaintMask = mask.name;
+-      generation.creativeOutpaintDenoise = denoise;
+-      if (maskPreviewUrl) URL.revokeObjectURL(maskPreviewUrl);
+-      maskPreviewUrl = URL.createObjectURL(new Blob([new Uint8Array(prepared.maskBytes)], { type: "image/png" }));
+-      canvas.setPersistedMaskPreview(maskPreviewUrl);
+-      creativeToolsOpen = false;
+-      gallery.showToast("擴圖畫布與遮罩已載入。確認提示詞後按生成。", "success");
++      Object.assign(params, {
++        input_image: input.name,
++        mask_image: mask.name,
++        width: prepared.imageWidth,
++        height: prepared.imageHeight,
++      });
++      await runCreativeImage(params, "outpaint");
+     } catch (error) {
+       creativeError = error instanceof Error ? error.message : String(error);
+     } finally {
++      creativeJobId = null;
+       creativeBusy = false;
+     }
+   }
+@@ -449,6 +527,8 @@
+     if (creativeBusy) return;
+     creativeError = null;
+     const family = generation.modelFamily;
++    const handoffTab = generationTabs.activeId;
++    const handoffCheckpoint = generation.checkpoint;
+     if (generation.isNovelAi || !generation.checkpoint ||
+         !["anima", "illustrious", "sdxl", "pony", "kolors", "sd15"].includes(family)) {
+       creativeError = "目前選擇的模型不支援已確認的原生 OpenPose ControlNet 路徑";
+@@ -469,6 +549,10 @@
+         throw new Error("缺少適用於目前模型的姿勢控制節點");
+       }
+       const uploaded = await uploadImageBytes(bytes, `creative_pose_${Date.now()}.png`);
++      if (generationTabs.activeId !== handoffTab || generation.checkpoint !== handoffCheckpoint || generation.modelFamily !== family) {
++        throw new Error("目前工作分頁或模型已變更，請重新確認姿勢配置。");
++      }
++      generationTabs.newTab();
+       generation.mode = "txt2img";
+       await tick();
+       generation.controlnetMode = "custom";
+@@ -477,12 +561,16 @@
+       generation.controlnetPreprocessor = null; // Skeleton pixels are already OpenPose output.
+       generation.controlnetImage = uploaded.name;
+       generation.controlnetEnabled = true;
+-      if (family === "anima") generation.controlnetStrength = 1.0;
++      if (family === "anima") {
++        generation.controlnetStrength = 1.0;
++        generation.controlnetStartPercent = 0;
++        generation.controlnetEndPercent = 1;
++      }
+       generation.styleTransferEnabled = false;
+       generation.saveSettings();
+       creativeToolsOpen = false;
+-      gallery.showToast(family === "anima" ? "22 骨架已交給 Anima LLLite Pose；確認後按生成。" :
+-        "22 骨架圖片已交給原生 ControlNet。確認設定後按生成。", "success");
++      gallery.showToast(family === "anima" ? "22 骨架已交給新分頁的 Anima LLLite Pose；確認後按生成。" :
++        "22 骨架已交給新分頁的原生 ControlNet；確認設定後按生成。", "success");
+     } catch (error) {
+       creativeError = error instanceof Error ? error.message : String(error);
+     } finally {
+@@ -491,27 +579,39 @@
+   }
+ 
+   async function creativeToPostprocess(facefix: boolean, upscale: boolean) {
+-    if ((!creativeSource && !creativeLocalBytes) || creativeBusy) return;
+-    if (generation.isNovelAi || !generation.checkpoint) {
+-      creativeError = "請先選擇本地 ComfyUI 模型；NovelAI 模式目前不支援此工具。";
+-      return;
+-    }
++    if ((!creativeSource && !creativeLocalBytes) || creativeBusy || creativeSourceLoading || (!facefix && !upscale)) return;
+     creativeBusy = true;
+     creativeError = null;
+     try {
+-      const input = creativeLocalBytes
+-        ? (await uploadImageBytes(creativeLocalBytes, `creative_postprocess_${Date.now()}.png`)).name
+-        : await uploadOutputImageForGenerationInput(creativeSource!, "creative_postprocess.png");
+-      generation.inputImage = input;
+-      generation.mode = "img2img";
+-      generation.upscaleEnabled = upscale;
+-      generation.facefixEnabled = facefix;
+-      creativeToolsOpen = false;
+-      await revealImageInputSection();
+-      gallery.showToast("已載入後製參數，確認模型與設定後按生成。", "success");
++      // The existing native refine-only graph loads the image directly and
++      // runs the selected upscale/face pass, without a base img2img sampler.
++      const params = creativeImageParams({
++        mode: "img2img",
++        refine_only: true,
++        upscale_enabled: upscale,
++        facefix_enabled: facefix,
++      });
++      if (facefix && !(await checkNodeAvailable("MooshieFaceDetailer"))) {
++        throw new Error("缺少臉部修復節點 MooshieFaceDetailer。");
++      }
++      if (upscale && params.upscale_method === "model" && !params.upscale_model) {
++        throw new Error("請先在原生放大設定選擇已安裝的放大模型。");
++      }
++      const source = creativeLocalBytes ?? (await loadOutputImageForGenerationInput(creativeSource!, "creative_postprocess.png")).bytes;
++      const bitmap = await createImageBitmap(new Blob([new Uint8Array(source)]));
++      try {
++        params.width = bitmap.width;
++        params.height = bitmap.height;
++      } finally {
++        bitmap.close();
++      }
++      const uploaded = await uploadImageBytes(source, `creative_postprocess_${Date.now()}.png`);
++      params.input_image = uploaded.name;
++      await runCreativeImage(params, "postprocess");
+     } catch (error) {
+       creativeError = error instanceof Error ? error.message : String(error);
+     } finally {
++      creativeJobId = null;
+       creativeBusy = false;
+     }
+   }
+@@ -2252,6 +2352,10 @@
+   });
+ 
+   onDestroy(() => {
++    creativeDisposed = true;
++    ++creativeRequestId;
++    if (creativeLocalUrl) URL.revokeObjectURL(creativeLocalUrl);
++    for (const kind of REFERENCE_KINDS) clearCreativeReference(kind);
+     if (pasteHandler) window.removeEventListener("paste", pasteHandler);
+     if (windowDragOverHandler) window.removeEventListener("dragover", windowDragOverHandler);
+     if (windowDropHandler) window.removeEventListener("drop", windowDropHandler);
+@@ -3125,15 +3229,16 @@
+     {#if !mobileFriendly}
+       {@render previewTopBar()}
+     {/if}
+-    {#if creativeToolsOpen && generation.mode !== "video"}
+-      <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
+-        <CreativeToolsPanel selected={creativeTool} hasImage={creativeSource !== null || creativeLocalBytes !== null} sourceSize={creativeSourceSize} sourceLoading={creativeSourceLoading} modelName={generation.checkpoint || ""} modelFamily={generation.modelFamily} localBackend={!generation.isNovelAi} sourceUrl={creativeLocalUrl || creativeSource?.thumbnailUrl || creativeSource?.url || null} busy={creativeBusy} error={creativeError} referenceImages={creativeReferences} referenceUploading={creativeReferenceUploading} referencePickTarget={creativeReferencePickTarget} onReferencePick={pickCreativeReference} onReferenceLocal={creativeReferenceLocal} onReferenceCopy={copyCreativeReference} onReferenceClear={clearCreativeReference} onReferenceApply={creativeToReference} onSelect={(tool) => { creativeTool = tool; creativeError = null; }} onPickImage={revealCreativeGallery} onLocalImage={creativeSelectLocal} onOutpaint={creativeToOutpaint} onNativeUpscale={creativeToPostprocess} poseWidth={generation.width} poseHeight={generation.height} onPoseApply={creativeToPose} onPoseDetect={creativeDetectPose} onClose={() => creativeToolsOpen = false} />
++    {#if creativeToolsMounted || creativeToolsOpen}
++      <div class="flex-1 min-h-0 min-w-0 overflow-hidden" class:hidden={!creativeToolsOpen || generation.mode === "video"}>
++        <CreativeToolsPanel selected={creativeTool} hasImage={creativeSource !== null || creativeLocalBytes !== null} sourceSize={creativeSourceSize} sourceLoading={creativeSourceLoading} resultUrl={creativeResultTool === creativeTool ? (creativeResult?.url || creativeResult?.thumbnailUrl || creativeResult?.fullImageUrl || null) : null} jobId={creativeJobId} modelName={generation.checkpoint || ""} modelFamily={generation.modelFamily} localBackend={!generation.isNovelAi} sourceUrl={creativeLocalUrl || creativeSource?.thumbnailUrl || creativeSource?.url || null} busy={creativeBusy} error={creativeError} referenceImages={creativeReferences} referenceUploading={creativeReferenceUploading} referencePickTarget={creativeReferencePickTarget} onReferencePick={pickCreativeReference} onReferenceLocal={creativeReferenceLocal} onReferenceCopy={copyCreativeReference} onReferenceClear={clearCreativeReference} onReferenceApply={creativeToReference} onSelect={(tool) => { creativeTool = tool; creativeError = null; }} onPickImage={revealCreativeGallery} onLocalImage={creativeSelectLocal} onOutpaint={creativeToOutpaint} onNativeUpscale={creativeToPostprocess} poseWidth={generation.width} poseHeight={generation.height} onPoseApply={creativeToPose} onPoseDetect={creativeDetectPose} onClose={() => creativeToolsOpen = false} />
+       </div>
+-    {:else if canvas.isCanvasMode}
++    {/if}
++    {#if (!creativeToolsOpen || generation.mode === "video") && canvas.isCanvasMode}
+       <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+         <CanvasEditor bind:this={canvasEditorRef} />
+       </div>
+-    {:else}
++    {:else if !creativeToolsOpen || generation.mode === "video"}
+       <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+         <!-- Preview area -->
+         <div

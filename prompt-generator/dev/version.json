@@ -1,6 +1,6 @@
 {
   "id": "prompt-generator",
   "name": "Prompt Generator",
-  "version": "1.1.2",
-  "description": "Prompt Generator 內建可攜服務，翻譯與提示詞共用 Ollama 模型選擇並雙向同步；支援自訂模型及呼叫測試。需另裝 Ollama。"
+  "version": "1.2.0",
+  "description": "支援提示詞替換／追加、條件式還原、最近 20 筆結果與已選 TAG 保存；翻譯與提示詞共用 Ollama 模型、自訂名稱及呼叫測試。內建可攜服務，需另裝 Ollama。"
 }

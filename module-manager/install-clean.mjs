@@ -1,6 +1,6 @@
 /**
- * Integrate all MooshieUIplus add-ons into a pristine MooshieUI 2.3.49 / 2.3.51 source.
- * The integration patch is generated against the upstream 2.3.49 Git baseline.
+ * Integrate all MooshieUIplus add-ons into a pristine matching MooshieUI source.
+ * Each complete patch belongs to the exact upstream version in its filename.
  * This script never touches installed EXEs, models, or user profiles.
  */
 import fs from "node:fs";
@@ -9,45 +9,38 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const bundle = path.resolve(here, "..");
-const source = path.resolve(process.argv[2] ?? "");
-if (!process.argv[2]) throw new Error("Usage: node module-manager/install-clean.mjs <MooshieUI 2.3.49 or 2.3.51 source>");
+const supported = ["2.3.51", "2.4.0", "2.4.4", "2.4.11", "2.4.13"];
+if (!process.argv[2]) {
+  throw new Error("Usage: node module-manager/install-clean.mjs <matching MooshieUI source path>. Supported: " + supported.join(", "));
+}
+const source = path.resolve(process.argv[2]);
 const packageFile = path.join(source, "package.json");
 if (!fs.existsSync(packageFile)) throw new Error("MooshieUI source package.json not found");
 const version = JSON.parse(fs.readFileSync(packageFile, "utf8")).version;
-if (!["2.3.49", "2.3.51"].includes(version)) throw new Error("Clean integration supports MooshieUI 2.3.49 / 2.3.51 only, found " + version);
-
-const gallery = fs.readFileSync(path.join(source, "src/lib/components/generation/LoraGallery.svelte"), "utf8");
-const bottom = fs.readFileSync(path.join(source, "src/lib/components/generation/BottomPanel.svelte"), "utf8");
-const page = fs.readFileSync(path.join(source, "src/lib/components/generation/GenerationPage.svelte"), "utf8");
-const integrated = gallery.includes('import LoraFilterBar') &&
-  bottom.includes('import PromptGeneratorPage') && page.includes('import CreativeToolsPanel');
-const modified = gallery.includes('import LoraFilterBar') ||
-  bottom.includes('import PromptGeneratorPage') || page.includes('import CreativeToolsPanel');
-
-if (modified && !integrated) {
-  throw new Error("Partial add-on installation detected. Restore a pristine matching upstream source before proceeding.");
+if (!supported.includes(version)) {
+  throw new Error("No complete integration for " + version + ". Supported: " + supported.join(", ") + ". Use a matching historical bundle for older versions.");
 }
-if (!integrated) {
-  const patch = path.join(here, version === "2.3.51" ? "integrated-2.3.51.patch" : "integrated-2.3.49.patch");
-  // Check the entire patch before changing a single file.
-  execFileSync("git", ["apply", "--check", patch], { cwd: source, stdio: "inherit" });
-  execFileSync("git", ["apply", patch], { cwd: source, stdio: "inherit" });
+const patch = path.join(here, `integrated-${version}.patch`);
+if (!fs.existsSync(patch)) throw new Error("Matching integration patch not found: " + patch);
+const git = (args, stdio = "inherit") =>
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: source, stdio });
+
+// An exact previous application is a no-op, including all required helper files.
+let alreadyApplied = false;
+try {
+  git(["apply", "--reverse", "--check", patch], "pipe");
+  alreadyApplied = true;
+} catch {
+  // Check the forward patch below. Diverged or older integrations are not overwritten.
 }
-// The 2.3.51 patch is a complete integration, including all add-on components.
-// The older 2.3.49 patch uses the legacy per-module installer chain.
-if (version === "2.3.51") {
-  console.log("MooshieUIplus source integration complete for 2.3.51. No EXE deployed.");
+if (alreadyApplied) {
+  console.log(`MooshieUIplus integration already matches the local ${version} patch. No EXE deployed.`);
   process.exit(0);
 }
-for (const [folder, label] of [
-  ["tag-manager", "TAG"],
-  ["prompt-generator", "Prompt Generator"],
-  ["lora-manager", "LoRA"],
-  ["creative-tools", "Creative Tools"],
-]) {
-  const installer = path.join(bundle, folder, "dev", "install.mjs");
-  execFileSync(process.execPath, [installer, source], { stdio: "inherit" });
-  console.log(label + " installed");
+try {
+  git(["apply", "--check", patch]);
+} catch {
+  throw new Error("This source does not match the complete patch. Use pristine matching upstream source, or the version-specific module updater for an existing integration. No files changed.");
 }
-console.log("MooshieUIplus source integration complete for 2.3.49. No EXE deployed.");
+git(["apply", patch]);
+console.log(`MooshieUIplus source integration complete for ${version}. No EXE deployed.`);

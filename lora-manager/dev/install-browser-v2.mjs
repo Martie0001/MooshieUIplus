@@ -18,6 +18,10 @@ if (!fs.existsSync(packageFile) || !fs.existsSync(galleryPath)) {
   throw new Error("MooshieUI source or LoRA gallery missing; no changes made.");
 }
 const version = JSON.parse(fs.readFileSync(packageFile, "utf8")).version;
+if (version === "2.4.11") {
+  execFileSync(process.execPath, [path.join(here, "install-loading-v2.4.11.mjs"), source, ...process.argv.slice(3)], { stdio: "inherit" });
+  process.exit(0);
+}
 const original = fs.readFileSync(galleryPath, "utf8");
 if (!original.includes("import LoraFilterBar") || !original.includes("import LoraExternalSearch")) {
   throw new Error("Cannot find existing LoRA Browser injection anchors; no changes made.");

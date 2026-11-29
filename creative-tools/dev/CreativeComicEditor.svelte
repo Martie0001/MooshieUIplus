@@ -67,8 +67,8 @@
     return null;
   }
   function clamp(n: number, min: number, max: number) { return Math.max(min, Math.min(max, n)); }
-  function updatePanel(patch: Partial<Panel>) {
-    panels = panels.map((p, i) => i === panelIndex ? { ...p, ...patch } : p);
+  function updatePanel(patch: Partial<Panel>, target = panelIndex) {
+    panels = panels.map((p, i) => i === target ? { ...p, ...patch } : p);
   }
   function updateBubble(patch: Partial<Bubble>) {
     bubbles = bubbles.map(b => b.id === bubbleId ? { ...b, ...patch } : b);
@@ -194,29 +194,33 @@
       reader.readAsDataURL(blob);
     });
   }
-  async function assignImage(blob: Blob) {
+  async function assignImage(blob: Blob, target: number) {
     if (!blob.type.startsWith("image/")) throw new Error("請選擇圖片檔案");
     if (blob.size > 30 * 1024 * 1024) throw new Error("單張圖片不得超過 30MB");
     const src = await blobDataUrl(blob);
     const img = new Image();
     await new Promise<void>((resolve, reject) => { img.onload = () => resolve(); img.onerror = () => reject(new Error("不支援的圖片")); img.src = src; });
-    updatePanel({ src, zoom: 1, dx: 0, dy: 0 });
+    await img.decode();
+    if (target >= panels.length) throw new Error("漫畫格數已變更，請重新選擇格子");
+    updatePanel({ src, zoom: 1, dx: 0, dy: 0 }, target);
     cache.set(src, img);
-    status = "圖片已載入第 " + (panelIndex + 1) + " 格";
+    status = "圖片已載入第 " + (target + 1) + " 格";
   }
   async function pickLocal(file: File | undefined) {
-    if (!file) return;
+    if (!file || loading) return;
+    const target = panelIndex;
     loading = true;
-    try { await assignImage(file); } catch (e) { status = String(e); }
+    try { await assignImage(file, target); } catch (e) { status = "本地圖片載入失敗：" + String(e); }
     finally { loading = false; }
   }
   async function pickGallery(images: OutputImage[]) {
     const image = images[0];
-    if (!image) return;
+    if (!image || loading) return;
+    const target = panelIndex;
     galleryOpen = false; loading = true;
     try {
       const loaded = await loadOutputImageForGenerationInput(image);
-      await assignImage(new Blob([new Uint8Array(loaded.bytes)], { type: "image/png" }));
+      await assignImage(new Blob([new Uint8Array(loaded.bytes)], { type: "image/png" }), target);
     } catch (e) { status = "圖庫圖片載入失敗：" + String(e); }
     finally { loading = false; }
   }
@@ -280,6 +284,9 @@
     } catch (e) { status = "草稿儲存失敗：" + String(e); }
   }
   async function restoreLocalDraft() {
+    const initialPanels = panels;
+    const initialBubbles = bubbles;
+    const initialLayout = layout;
     try {
       const db = await openDb();
       const raw = await new Promise<unknown>((resolve, reject) => {
@@ -288,7 +295,12 @@
         request.onerror = () => reject(request.error);
       });
       db.close();
-      if (raw) { applyDraft(readProject(raw)); status = "已還原上次儲存的漫畫草稿"; }
+      if (raw) {
+        // Do not replace edits made while IndexedDB was still opening.
+        if (loading || panels !== initialPanels || bubbles !== initialBubbles || layout !== initialLayout) return;
+        applyDraft(readProject(raw));
+        status = "已還原上次儲存的漫畫草稿";
+      }
     } catch (e) { status = "無法還原本機草稿：" + String(e); }
   }
   function download(blob: Blob, filename: string) {
@@ -318,37 +330,58 @@
     }
   }
   async function importProject(file: File | undefined) {
-    if (!file) return;
+    if (!file || loading) return;
+    loading = true;
     try {
       if (file.size > 150 * 1024 * 1024) throw new Error("草稿檔案過大");
       applyDraft(readProject(JSON.parse(await file.text())));
       status = "已匯入漫畫草稿";
     } catch (e) { status = "草稿匯入失敗：" + String(e); }
+    finally { loading = false; }
   }
-  function renderPng(): string {
+  async function renderPng(): Promise<string> {
     if (!stage) throw new Error("漫畫畫布尚未載入");
+    // A restored JSON draft can contain image URLs whose decoding is not yet finished.
+    // Wait for every populated panel rather than silently exporting blank panels.
+    const expected = panels.map(p => p.src);
+    const sources = [...new Set(expected.filter((src): src is string => !!src))];
+    await Promise.all(sources.map(async src => {
+      if (!cache.has(src)) getImage(src);
+      const img = cache.get(src);
+      if (!img) throw new Error("漫畫圖片無法載入");
+      try { await img.decode(); } catch { throw new Error("漫畫圖片解碼失敗，請更換圖片後再匯出"); }
+      if (!img.naturalWidth || !img.naturalHeight) throw new Error("漫畫圖片無效，已取消匯出");
+    }));
+    if (panels.length !== expected.length || panels.some((p, i) => p.src !== expected[i])) {
+      throw new Error("圖片已變更，請重新匯出");
+    }
+    if (!stage) throw new Error("漫畫畫布已關閉");
     // Export without selection highlights or placeholder instructions.
     draw(false);
     try { return stage.toDataURL({ mimeType: "image/png", pixelRatio: 1 }); }
     finally { draw(); }
   }
-  function exportPng() {
+  async function exportPng() {
+    if (loading) return;
+    loading = true;
     try {
-      const src = renderPng();
+      const src = await renderPng();
       const anchor = document.createElement("a");
       anchor.href = src; anchor.download = "mooshie-comic.png";
       document.body.appendChild(anchor); anchor.click(); anchor.remove();
       status = "已匯出 PNG（" + spec.w + " × " + spec.h + "）";
     } catch (e) { status = "PNG 匯出失敗：" + String(e); }
+    finally { loading = false; }
   }
   async function saveGallery() {
     if (loading) return;
     loading = true;
     try {
-      const imageBlob = await (await fetch(renderPng())).blob();
+      const imageBlob = await (await fetch(await renderPng())).blob();
       const bytes = Array.from(new Uint8Array(await imageBlob.arrayBuffer()));
-      const name = "comic-" + Date.now() + ".png";
-      const saved = await saveToGalleryBytes(bytes, name, "comic-" + Date.now());
+      const timestamp = Date.now();
+      const name = "comic-" + timestamp + ".png";
+      const saved = await saveToGalleryBytes(bytes, name, "comic-" + timestamp);
       await gallery.addPersistedImage(saved);
       status = "已儲存到 MooshieUI 圖庫：" + name;
     } catch (e) { status = "儲存圖庫失敗：" + String(e); }
@@ -360,17 +393,17 @@
   <header class="flex flex-wrap items-center justify-between gap-3">
     <div><h3 class="font-semibold">40｜漫畫排版與對話框</h3><p class="text-xs text-neutral-400">先選版型，逐格放圖，再編輯對話。完全不修改生圖參數。</p></div>
     <div class="flex flex-wrap gap-2">
-      <button class="rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800" onclick={saveLocalDraft}>儲存草稿</button>
-      <button class="rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800" onclick={exportProject}>匯出草稿 JSON</button>
-      <label class="cursor-pointer rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800">載入草稿<input class="hidden" type="file" accept=".json,application/json" onchange={e => { void importProject(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}/></label>
-      <button class="rounded border border-indigo-500 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-950/40" onclick={() => { void saveGallery(); }} disabled={loading}>儲存至圖庫</button>
-      <button class="rounded bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500" onclick={exportPng}>匯出 PNG</button>
+      <button class="rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800 disabled:opacity-40" onclick={saveLocalDraft} disabled={loading}>儲存草稿</button>
+      <button class="rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800 disabled:opacity-40" onclick={exportProject} disabled={loading}>匯出草稿 JSON</button>
+      <label class="cursor-pointer rounded border border-neutral-600 px-3 py-2 text-xs hover:bg-neutral-800">載入草稿<input class="hidden" type="file" accept=".json,application/json" disabled={loading} onchange={e => { void importProject(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}/></label>
+      <button class="rounded border border-indigo-500 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-950/40 disabled:opacity-40" onclick={() => { void saveGallery(); }} disabled={loading}>儲存至圖庫</button>
+      <button class="rounded bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40" onclick={() => { void exportPng(); }} disabled={loading}>{loading ? "處理中…" : "匯出 PNG"}</button>
     </div>
   </header>
   <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[230px_minmax(0,1fr)_240px]">
     <aside class="space-y-4 rounded-xl border border-neutral-700 bg-neutral-900/70 p-3 text-xs">
       <div class="space-y-2"><label for="comic-layout" class="font-semibold">01　漫畫版型</label>
-        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} onchange={e => changeLayout(e.currentTarget.value as Layout)}>
+        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} disabled={loading} onchange={e => changeLayout(e.currentTarget.value as Layout)}>
           {#each layouts as item}<option value={item.id}>{item.label}</option>{/each}
         </select>
       </div>
@@ -381,7 +414,7 @@
         {/each}</div>
         <button class="w-full rounded border border-neutral-600 bg-neutral-800 p-2 hover:bg-neutral-700" onclick={() => galleryOpen=true} disabled={loading}>從 MooshieUI 圖庫選擇</button>
         <label class="block cursor-pointer rounded border border-neutral-600 bg-neutral-800 p-2 text-center hover:bg-neutral-700">本地匯入圖片
-          <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" onchange={e => { void pickLocal(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} />
+          <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" disabled={loading} onchange={e => { void pickLocal(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} />
         </label>
         {#if chosenPanel.src}
           <label class="block">圖片縮放：{Math.round(chosenPanel.zoom*100)}%

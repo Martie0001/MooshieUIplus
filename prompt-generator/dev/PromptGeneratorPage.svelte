@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ipcInvoke, isTauri } from "../../utils/ipc.js";
+  import { generation } from "../../stores/generation.svelte.js";
+  import { generationTabs } from "../../stores/generationTabs.svelte.js";
+  import {
+    canUndoPrompt, composePrompt, readPromptHistory, readPromptResult, readPromptUndo, rememberPrompt,
+    PROMPT_HISTORY_LIMIT, type PromptHistoryEntry, type PromptResult, type PromptTag as TagHit, type PromptUndo,
+  } from "./promptWorkflow.js";
 
   type Agent = { name: string; path: string };
   type OllamaModel = { name: string; size: number };
-  type TagHit = { tag: string; chinese: string; category: number; match: string; score: number };
-  type PromptRow = { en: string; zh: string };
-  type PromptResult = { prompt: string; rows: PromptRow[]; tags: TagHit[]; warnings?: string; model: string };
   type Card = "generator" | "notes" | "translator";
   const KEY = "mooshieui.plus.promptGenerator.v1";
   const modes = [
@@ -29,7 +32,15 @@
   let ollamaNotice = $state("");
   let mode = $state("anima");
   let request = $state("");
-  let result = $state<PromptResult | null>(null);
+  let history = $state<PromptHistoryEntry[]>([]);
+  let activeResultId = $state("");
+  let result = $derived(history.find((entry) => entry.id === activeResultId)?.result ?? null);
+  let hydrated = $state(false);
+  let storageNotice = $state("");
+  let lastApplied = $state<PromptUndo | null>(null);
+  let applyTarget = $derived({ tabId: generationTabs.activeId, mode: generation.mode });
+  let canApply = $derived(generation.mode !== "video" && !generationTabs.activeTab.page);
+  let undoAvailable = $derived(canUndoPrompt(lastApplied, applyTarget, generation.positivePrompt));
   let generating = $state(false);
   let loading = $state(false);
   let status = $state("");
@@ -65,14 +76,29 @@
       if (typeof x.request === "string") request = x.request;
       if (typeof x.agent === "string") agentPath = x.agent;
       if (typeof x.model === "string") model = x.model;
-    } catch {}
+      if (Array.isArray(x.manualTags)) manualTags = x.manualTags.filter((tag: unknown): tag is string => typeof tag === "string");
+      history = readPromptHistory(x.history);
+      activeResultId = history.some((entry) => entry.id === x.activeResultId) ? x.activeResultId : history[0]?.id ?? "";
+      lastApplied = readPromptUndo(x.lastApplied);
+    } catch (e) {
+      error = "無法讀取先前的提示詞紀錄：" + String(e);
+    }
+    hydrated = true;
     void refreshInputs();
     return () => { if (tagDebounce) clearTimeout(tagDebounce); };
   });
   $effect(() => {
+    if (!hydrated) return;
     try {
-      localStorage.setItem(KEY,JSON.stringify({order:cardOrder,note:scratchpad,sidebar:sidebarOpen,mode,request,agent:agentPath,model}));
-    } catch {}
+      localStorage.setItem(KEY, JSON.stringify({
+        version: 2, order: cardOrder, note: scratchpad, sidebar: sidebarOpen,
+        mode, request, agent: agentPath, model, manualTags, history, activeResultId, lastApplied,
+      }));
+      storageNotice = "";
+    } catch (e) {
+      storageNotice = "無法保存提示詞紀錄；目前結果仍保留於本次頁面。可刪除不需要的紀錄後再試。";
+      console.warn("Prompt Generator history could not be saved", e);
+    }
   });
   async function refreshInputs() {
     loading = true; error = ""; ollamaNotice = ""; probeStatus = "";
@@ -104,13 +130,55 @@
   }
   async function generate() {
     if (!request.trim() || !model || !agentPath || generating) return;
-    generating=true; error=""; status="正在透過現有 prompt_generator 執行 Ollama 與 TAG 查詢…";
+    const input = { agentPath, model, mode, request, manualTags: [...manualTags] };
+    generating=true; error=""; status="正在產生提示詞與中文對照…";
     try {
-      result = await call<PromptResult>("generate",{agentPath,model,mode,request,manualTags});
-      if (!result?.prompt || !Array.isArray(result.rows)) throw new Error("沒有得到有效提示詞或中文對照");
-      status="已生成第一版提示詞，可複製後繼續修改。";
+      const generated = readPromptResult(await call<PromptResult>("generate", input));
+      if (!generated) throw new Error("沒有得到有效提示詞或中文對照");
+      const entry: PromptHistoryEntry = {
+        id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        createdAt: Date.now(), mode: input.mode, request: input.request,
+        manualTags: input.manualTags, result: generated,
+      };
+      history = rememberPrompt(history, entry);
+      activeResultId = entry.id;
+      status="已產生提示詞，可直接套用到目前生圖工作分頁。";
     } catch(e) { error=String(e);status=""; }
     finally { generating=false; }
+  }
+  function applyResult(action: "replace" | "append") {
+    if (!result || !canApply) return;
+    const before = generation.positivePrompt;
+    const after = composePrompt(before, result.prompt, action);
+    if (after === before) { status = "目前提示詞已包含這次套用內容。"; return; }
+    lastApplied = { ...applyTarget, before, after };
+    generation.positivePrompt = after;
+    void generation.saveSettings();
+    error = "";
+    status = action === "replace" ? "已替換目前工作分頁的主要正面提示詞。" : "已追加至目前工作分頁的主要正面提示詞。";
+  }
+  function undoApply() {
+    if (!lastApplied || !canUndoPrompt(lastApplied, applyTarget, generation.positivePrompt)) return;
+    generation.positivePrompt = lastApplied.before;
+    lastApplied = null;
+    void generation.saveSettings();
+    status = "已還原上次套用前的正面提示詞。";
+  }
+  function restoreHistory(entry: PromptHistoryEntry) {
+    request = entry.request;
+    if (modes.some((item) => item.value === entry.mode)) mode = entry.mode;
+    if (entry.result.model) selectModel(entry.result.model);
+    manualTags = [...entry.manualTags];
+    activeResultId = entry.id;
+    error = "";
+    status = "已載入這筆結果，選擇替換或追加即可套用到生圖。";
+  }
+  function removeHistory(id: string) {
+    history = history.filter((entry) => entry.id !== id);
+    if (activeResultId === id) activeResultId = history[0]?.id ?? "";
+  }
+  function historyTime(createdAt: number) {
+    return new Date(createdAt).toLocaleString("zh-TW", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   }
   async function searchTags() {
     const q=tagQuery.trim(), seq=++lastSearch;
@@ -234,6 +302,22 @@
             <div class="mt-3 space-y-2">
               <div class="flex items-center justify-between text-xs"><strong>Positive Prompt</strong><button type="button" class="text-indigo-300 hover:underline" onclick={()=>void copy(result!.prompt)}>複製英文</button></div>
               <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-neutral-800 bg-neutral-950 p-2 text-xs text-neutral-200">{result.prompt}</pre>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" disabled={!canApply} onclick={() => applyResult("replace")}
+                  class="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40">替換生圖提示詞</button>
+                <button type="button" disabled={!canApply} onclick={() => applyResult("append")}
+                  class="rounded border border-indigo-500 px-3 py-1.5 text-xs text-indigo-200 hover:bg-indigo-900/30 disabled:opacity-40">追加到生圖提示詞</button>
+                <button type="button" disabled={!undoAvailable} onclick={undoApply}
+                  class="rounded border border-neutral-600 px-3 py-1.5 text-xs text-neutral-300 hover:border-neutral-400 disabled:opacity-40">還原上次套用</button>
+              </div>
+              <p class="text-[11px] text-neutral-400">
+                {canApply ? `套用至工作分頁 ${generationTabs.activeIndex + 1} 的主要正面提示詞。` : "請先切換到圖片生圖工作分頁，再套用提示詞。"}
+              </p>
+              {#if lastApplied && !undoAvailable}
+                <p class="text-[11px] text-amber-300">
+                  {lastApplied.tabId !== applyTarget.tabId ? "回到上次套用的工作分頁即可還原。" : "提示詞或生圖模式已有後續變更，已保留目前內容並停用直接還原。"}
+                </p>
+              {/if}
               <strong class="block text-xs">中文對照</strong>
               <div class="max-h-56 overflow-auto rounded border border-neutral-800 text-[11px]">
                 <table class="w-full table-fixed border-collapse"><thead class="bg-neutral-800 text-neutral-300"><tr><th class="w-1/2 p-1 text-left">英文原文</th><th class="p-1 text-left">繁體中文</th></tr></thead>
@@ -243,6 +327,26 @@
               {#if result.warnings}<p class="text-[11px] text-amber-300">{result.warnings}</p>{/if}
             </div>
           {/if}
+          <details class="mt-3 rounded border border-neutral-700 bg-neutral-950/50">
+            <summary class="cursor-pointer px-3 py-2 text-xs text-neutral-300">近期提示詞（{history.length}／{PROMPT_HISTORY_LIMIT}）</summary>
+            <div class="max-h-64 space-y-1 overflow-y-auto px-2 pb-2">
+              {#if !history.length}
+                <p class="p-2 text-[11px] text-neutral-500">成功生成後會自動保存中文需求、英文結果、中文對照與選用 TAG。</p>
+              {/if}
+              {#each history as entry (entry.id)}
+                <div class="flex items-center gap-2 rounded border p-2 {entry.id === activeResultId ? 'border-indigo-500/60 bg-indigo-950/30' : 'border-neutral-800'}">
+                  <button type="button" disabled={generating} onclick={() => restoreHistory(entry)}
+                    aria-current={entry.id === activeResultId ? "true" : undefined}
+                    class="min-w-0 flex-1 text-left disabled:opacity-40">
+                    <span class="block truncate text-xs text-neutral-200">{entry.request || entry.result.prompt}</span>
+                    <span class="mt-1 block truncate text-[10px] text-neutral-500">{historyTime(entry.createdAt)} · {modes.find((item) => item.value === entry.mode)?.label ?? entry.mode} · {entry.result.model}</span>
+                  </button>
+                  <button type="button" aria-label={"刪除紀錄：" + entry.request} onclick={() => removeHistory(entry.id)}
+                    class="shrink-0 rounded px-2 py-1 text-[11px] text-neutral-400 hover:bg-red-950/40 hover:text-red-300">刪除</button>
+                </div>
+              {/each}
+            </div>
+          </details>
         {:else if card==="notes"}
           <textarea bind:value={scratchpad} rows="5" spellcheck="false" placeholder="筆記、TAG 暫存及提示詞草稿…（自動儲存，與原本筆記獨立）" class="w-full resize-y rounded border border-neutral-700 bg-neutral-950 p-2 text-xs text-neutral-100"></textarea>
           <div class="text-right"><button type="button" class="text-[11px] text-indigo-300" onclick={()=>void copy(scratchpad)}>複製筆記</button></div>
@@ -279,6 +383,7 @@
     {/each}
     </div>
     {#if status}<p role="status" class="rounded bg-emerald-900/20 px-2 py-1 text-[11px] text-emerald-300">{status}</p>{/if}
+    {#if storageNotice}<p role="alert" class="rounded bg-amber-900/20 px-2 py-1 text-[11px] text-amber-300">{storageNotice}</p>{/if}
     {#if error}<p role="alert" class="rounded bg-red-900/30 px-2 py-1 text-[11px] text-red-300">{error}</p>{/if}
   </main>
 

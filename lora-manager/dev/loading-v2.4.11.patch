@@ -1,0 +1,966 @@
+diff --git a/src-tauri/src/commands/api.rs b/src-tauri/src/commands/api.rs
+index d70b03d..5190d72 100644
+--- a/src-tauri/src/commands/api.rs
++++ b/src-tauri/src/commands/api.rs
+@@ -8105,6 +8105,127 @@ pub struct LoraCivitaiImage {
+     pub nsfw: Option<String>,
+ }
+ 
++/// Read the gallery's local preview without hashing weights or contacting CivitAI.
++/// Both desktop and browser IPC use this path before requesting full metadata.
++pub(crate) fn read_local_lora_civitai_info(
++    filename: &str,
++    path: &std::path::Path,
++) -> LoraCivitaiInfo {
++    let modelspec = if path
++        .extension()
++        .and_then(|ext| ext.to_str())
++        .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
++    {
++        read_safetensors_modelspec(path).ok().flatten()
++    } else {
++        None
++    };
++
++    LoraCivitaiInfo {
++        filename: filename.to_string(),
++        hash: None,
++        family: None,
++        thumbnail_url: read_model_sidecar_thumbnail(path),
++        civitai_name: None,
++        civitai_description: None,
++        civitai_model_id: None,
++        civitai_nsfw: None,
++        civitai_version_id: None,
++        civitai_base_model: None,
++        civitai_images: Vec::new(),
++        civitai_trigger_words: Vec::new(),
++        civitai_download_count: None,
++        civitai_thumbs_up_count: None,
++        civitai_creator: None,
++        modelspec_title: modelspec.as_ref().and_then(|m| m.get("title").cloned()),
++        modelspec_author: modelspec.as_ref().and_then(|m| m.get("author").cloned()),
++        modelspec_architecture: modelspec
++            .as_ref()
++            .and_then(|m| m.get("architecture").cloned()),
++        modelspec_trigger_phrase: modelspec
++            .as_ref()
++            .and_then(|m| m.get("trigger_phrase").cloned()),
++        modelspec_description: modelspec
++            .as_ref()
++            .and_then(|m| m.get("description").cloned()),
++        modelspec_tags: modelspec.as_ref().and_then(|m| m.get("tags").cloned()),
++    }
++}
++
++#[cfg(test)]
++mod local_lora_metadata_tests {
++    use super::*;
++
++    struct FixtureDir(std::path::PathBuf);
++
++    impl FixtureDir {
++        fn new() -> Self {
++            let unique = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_nanos();
++            let path = std::env::temp_dir().join(format!(
++                "mooshie-local-lora-{}-{}",
++                std::process::id(),
++                unique
++            ));
++            std::fs::create_dir_all(&path).unwrap();
++            Self(path)
++        }
++    }
++
++    impl Drop for FixtureDir {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++
++    #[test]
++    fn local_preview_returns_header_and_cover_without_remote_fields() {
++        let fixture = FixtureDir::new();
++        let path = fixture.0.join("local.SAFETENSORS");
++        let header = serde_json::to_vec(&serde_json::json!({
++            "__metadata__": {
++                "modelspec.title": "Local title",
++                "modelspec.trigger_phrase": "local_trigger",
++                "modelspec.tags": "style"
++            }
++        }))
++        .unwrap();
++        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
++        bytes.extend_from_slice(&header);
++        std::fs::write(&path, bytes).unwrap();
++        std::fs::write(fixture.0.join("local.png"), b"preview bytes").unwrap();
++
++        let info = read_local_lora_civitai_info("folder/local.SAFETENSORS", &path);
++        assert_eq!(info.filename, "folder/local.SAFETENSORS");
++        assert_eq!(info.modelspec_title.as_deref(), Some("Local title"));
++        assert_eq!(
++            info.modelspec_trigger_phrase.as_deref(),
++            Some("local_trigger")
++        );
++        assert_eq!(info.modelspec_tags.as_deref(), Some("style"));
++        assert!(info.thumbnail_url.unwrap().starts_with("data:image/png;base64,"));
++        assert!(info.hash.is_none());
++        assert!(info.civitai_version_id.is_none());
++        assert!(info.civitai_images.is_empty());
++        assert!(info.civitai_trigger_words.is_empty());
++    }
++
++    #[test]
++    fn unreadable_metadata_still_returns_the_local_cover() {
++        let fixture = FixtureDir::new();
++        let path = fixture.0.join("incomplete.safetensors");
++        std::fs::write(&path, b"bad").unwrap();
++        std::fs::write(fixture.0.join("incomplete.jpg"), b"preview bytes").unwrap();
++
++        let info = read_local_lora_civitai_info("incomplete.safetensors", &path);
++        assert!(info.modelspec_title.is_none());
++        assert!(info.thumbnail_url.unwrap().starts_with("data:image/jpeg;base64,"));
++        assert!(info.hash.is_none());
++    }
++}
++
+ /// Combined checkpoint information from ModelSpec + local sidecar thumbnail + CivitAI hash lookup.
+ #[derive(Debug, Serialize)]
+ pub struct CheckpointCivitaiInfo {
+@@ -8388,6 +8509,7 @@ mod generation_lora_validation_tests {
+ pub async fn get_lora_civitai_info(
+     state: State<'_, Arc<AppState>>,
+     filename: String,
++    local_only: Option<bool>,
+ ) -> Result<LoraCivitaiInfo, AppError> {
+     let (comfyui_path, extra_model_paths, civitai_api_key) = {
+         let config = state.config.read().await;
+@@ -8419,6 +8541,12 @@ pub async fn get_lora_civitai_info(
+ 
+     log::debug!("Resolved LoRA '{}' → {:?}", filename, path);
+ 
++    if local_only.unwrap_or(false) {
++        return tokio::task::spawn_blocking(move || read_local_lora_civitai_info(&filename, &path))
++            .await
++            .map_err(|e| AppError::Other(format!("LoRA preview task failed: {}", e)));
++    }
++
+     let sidecar_thumbnail = read_model_sidecar_thumbnail(&path);
+     let resolved_modelspec = read_modelspec_internal(state.inner(), "loras", &filename).await?;
+ 
+diff --git a/src-tauri/src/webserver.rs b/src-tauri/src/webserver.rs
+index 94873b5..655df67 100644
+--- a/src-tauri/src/webserver.rs
++++ b/src-tauri/src/webserver.rs
+@@ -5374,6 +5374,20 @@ async fn dispatch_command(
+             )
+             .ok_or_else(|| format!("Model file not found: {}", filename))?;
+ 
++            let local_only = args
++                .get("localOnly")
++                .or_else(|| args.get("local_only"))
++                .and_then(|value| value.as_bool())
++                .unwrap_or(false);
++            if category == "loras" && local_only {
++                let info = tokio::task::spawn_blocking(move || {
++                    crate::commands::api::read_local_lora_civitai_info(&filename, &path)
++                })
++                .await
++                .map_err(|e| e.to_string())?;
++                return serde_json::to_value(info).map_err(|e| e.to_string());
++            }
++
+             // Read modelspec (safetensors only)
+             let modelspec = if filename.ends_with(".safetensors") {
+                 let p = path.clone();
+diff --git a/src/lib/components/generation/LoraGallery.svelte b/src/lib/components/generation/LoraGallery.svelte
+index 562a1ac..8a8445b 100644
+--- a/src/lib/components/generation/LoraGallery.svelte
++++ b/src/lib/components/generation/LoraGallery.svelte
+@@ -1,5 +1,6 @@
+ <script lang="ts">
+-  import { onMount } from "svelte";
++  import { onMount, untrack } from "svelte";
++  import { createKeyedRequestQueue } from "../../utils/keyedRequestQueue.js";
+   import LoraTriggerInput from "./LoraTriggerInput.svelte";
+   import { ipcInvoke } from "../../utils/ipc.js";
+   import { loraKeywords } from "../../stores/loraKeywords.svelte.js";
+@@ -52,17 +53,8 @@
+   interface CacheEntry {
+     data: LoraCivitaiInfo;
+     fetchedAt: number;
+-  }
+-
+-  /** Returns true when the entry actually contains CivitAI-sourced data. */
+-  function hasCivitaiData(entry: CacheEntry): boolean {
+-    const d = entry.data;
+-    return !!(d.civitai_name || d.civitai_model_id);
+-  }
+-
+-  function hasDisplayThumbnail(entry: CacheEntry): boolean {
+-    const d = entry.data;
+-    return !!(d.thumbnail_url || (d.civitai_images && d.civitai_images.length > 0));
++    // null means only the local cover/header has been read. Missing is a legacy full entry.
++    detailsFetchedAt?: number | null;
+   }
+ 
+   // Load cache from localStorage on init
+@@ -75,10 +67,12 @@
+         const now = Date.now();
+         const result: Record<string, CacheEntry> = {};
+         for (const [key, entry] of Object.entries(parsed)) {
+-          if (now - entry.fetchedAt >= CACHE_TTL) continue;
+-          if (hasCivitaiData(entry) || hasDisplayThumbnail(entry)) {
+-            result[key] = entry;
+-          }
++          if (!entry?.data || !Number.isFinite(entry.fetchedAt) || now - entry.fetchedAt >= CACHE_TTL) continue;
++          // A successful result with no cover is also a cache hit.
++          result[key] = {
++            ...entry,
++            detailsFetchedAt: entry.detailsFetchedAt === undefined ? entry.fetchedAt : entry.detailsFetchedAt,
++          };
+         }
+         return result;
+       }
+@@ -89,7 +83,10 @@
+   let cache = $state<Record<string, CacheEntry>>({});
+   let cacheLoaded = false;
+   let loading = $state<Record<string, boolean>>({});
++  let detailsLoading = $state<Record<string, boolean>>({});
++  let localErrors = $state<Record<string, string>>({});
+   let errors = $state<Record<string, string>>({});
++  let disposed = false;
+   let selectedLora = $state<string | null>(null);
+   let strengthsLinked = $state(true);
+   const selectedEntry = $derived((generation.mode === "video" ? generation.videoLoras : generation.loras).find((l) => l.name === selectedLora) ?? null);
+@@ -151,9 +148,16 @@
+     const onClassificationSaved = (event: Event) => {
+       const { filename, types } = (event as CustomEvent<{ filename: string; types: LoraType[] }>).detail;
+       categoryOverrides = { ...categoryOverrides, [filename.replaceAll("\\", "/")]: types };
++      invalidateLoraCache(filename);
+     };
+     window.addEventListener("mooshieui:lora-category-updated", onClassificationSaved);
+-    return () => window.removeEventListener("mooshieui:lora-category-updated", onClassificationSaved);
++    return () => {
++      disposed = true;
++      localQueue.stop();
++      detailsQueue.stop();
++      imageQueue.stop();
++      window.removeEventListener("mooshieui:lora-category-updated", onClassificationSaved);
++    };
+   });
+ 
+   // Read all local ModelSpec tags before relying on folder-name fallbacks.
+@@ -175,6 +179,7 @@
+ 
+   async function scanModelspecTags(filenames: string[], scope: string) {
+     for (let index = 0; index < filenames.length; index += 6) {
++      if (disposed) return;
+       const batch = filenames.slice(index, index + 6);
+       const result = await Promise.all(batch.map(async (filename) => {
+         try {
+@@ -185,7 +190,7 @@
+           return [filename, ""] as const;
+         }
+       }));
+-      if (scope !== modelspecScanScope) return;
++      if (disposed || scope !== modelspecScanScope) return;
+       modelspecTags = { ...modelspecTags, ...Object.fromEntries(result) };
+     }
+   }
+@@ -210,8 +215,8 @@
+     void searchQuery;
+     void sortMode;
+     visibleCount = 30;
+-    visibleLoraNames = new Set();
+-    fetchQueue = [];
++    // Keyed cards that remain mounted retain their observer and visibility.
++    // Pending requests are pruned against the current page below.
+   });
+ 
+   $effect(() => {
+@@ -239,6 +244,14 @@
+     refreshMenuOpen = false;
+     const ok = await models.refresh();
+     if (!ok) refreshError = "更新本地 LoRA 清單失敗";
++    else {
++      loraInfoAccessBlocked = null;
++      imageErrors = {};
++      for (const filename of new Set([...Object.keys(cache), ...visibleLoraNames, ...(selectedLora ? [selectedLora] : [])])) {
++        invalidateLoraCache(filename, false);
++      }
++      saveCache();
++    }
+     await updateLocalFiles();
+   }
+ 
+@@ -461,89 +474,170 @@
+     presetStatus = locale.t("lora_presets.deleted");
+   }
+ 
+-  // Lazy fetch: only fetch info for visible LoRAs
+-  let fetchQueue: string[] = [];
+-  let fetching = false;
++  function isLoraNeeded(filename: string): boolean {
++    return !disposed && (filename === selectedLora ||
++      (loadReady && localExpanded && visibleLoraNames.has(filename) && pagedLoras.includes(filename)));
++  }
++
++  const localQueue = createKeyedRequestQueue({
++    concurrency: 4,
++    isNeeded: isLoraNeeded,
++    run: fetchLocalLoraInfo,
++  });
++  const detailsQueue = createKeyedRequestQueue({
++    concurrency: 2,
++    isNeeded: (filename) => !loraInfoAccessBlocked && isLoraNeeded(filename),
++    run: fetchLoraDetails,
++  });
+ 
+   function enqueueFetch(filename: string) {
+-    if (loraInfoAccessBlocked) return;
+-    if (loading[filename] || fetchQueue.includes(filename)) return;
++    if (!isLoraNeeded(filename)) return;
+     const cached = cache[filename];
+-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL && hasDisplayThumbnail(cached)) {
+-      return;
++    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
++      enqueueDetails(filename);
++    } else if (!localErrors[filename]) {
++      localQueue.enqueue(filename, filename === selectedLora);
+     }
+-    fetchQueue.push(filename);
+-    processFetchQueue();
+   }
+ 
+-  async function processFetchQueue() {
+-    if (fetching) return;
+-    fetching = true;
+-    while (fetchQueue.length > 0) {
+-      const filename = fetchQueue.shift()!;
+-      await fetchLoraInfo(filename);
+-    }
+-    fetching = false;
++  function enqueueDetails(filename: string) {
++    const cached = cache[filename];
++    if (!cached || Date.now() - cached.fetchedAt >= CACHE_TTL ||
++        loraInfoAccessBlocked || errors[filename] || localErrors[filename]) return;
++    if (cached.detailsFetchedAt && Date.now() - cached.detailsFetchedAt < CACHE_TTL) return;
++    detailsQueue.enqueue(filename, filename === selectedLora);
+   }
+ 
+-  async function fetchLoraInfo(filename: string) {
++  // Local sidecar/header reads never wait for hashing or an external service.
++  async function fetchLocalLoraInfo(filename: string, isCurrent: () => boolean) {
+     loading = { ...loading, [filename]: true };
+-    errors = { ...errors, [filename]: "" };
++    try {
++      const info = await getLoraCivitaiInfo(filename, { localOnly: true });
++      if (!isCurrent()) return;
++      const previous = cache[filename];
++      const data: LoraCivitaiInfo = {
++        ...(previous?.data ?? info),
++        filename: info.filename,
++        // A removed local cover may still fall back to an existing remote preview.
++        thumbnail_url: info.thumbnail_url || previous?.data.civitai_images?.[0]?.url,
++        modelspec_title: info.modelspec_title,
++        modelspec_author: info.modelspec_author,
++        modelspec_architecture: info.modelspec_architecture,
++        modelspec_trigger_phrase: info.modelspec_trigger_phrase,
++        modelspec_description: info.modelspec_description,
++        modelspec_tags: info.modelspec_tags,
++      };
++      cache = { ...cache, [filename]: {
++        data,
++        fetchedAt: Date.now(),
++        detailsFetchedAt: previous?.detailsFetchedAt ?? null,
++      } };
++      loraKeywords.ingest(filename, data);
++      saveCache();
++      enqueueDetails(filename);
++    } catch (e) {
++      if (isCurrent()) localErrors = { ...localErrors, [filename]: e instanceof Error ? e.message : String(e) };
++    } finally {
++      if (isCurrent()) loading = { ...loading, [filename]: false };
++    }
++  }
++
++  async function fetchLoraDetails(filename: string, isCurrent: () => boolean) {
++    detailsLoading = { ...detailsLoading, [filename]: true };
+     try {
+       const info = await getLoraCivitaiInfo(filename);
+-      cache = { ...cache, [filename]: { data: info, fetchedAt: Date.now() } };
+-      loraKeywords.ingest(filename, info);
+-      // Only persist to localStorage when CivitAI data was retrieved.
+-      // Empty results (failed auth, pre-fix) stay in-memory only so they
+-      // re-fetch fresh next session once an API key is configured.
+-      if (info.civitai_name || info.civitai_model_id || info.thumbnail_url?.startsWith("data:")) {
+-        saveCache();
+-      }
++      if (!isCurrent()) return;
++      const localThumbnail = cache[filename]?.data.thumbnail_url;
++      const data = {
++        ...info,
++        thumbnail_url: localThumbnail?.startsWith("data:") ? localThumbnail : info.thumbnail_url,
++      };
++      const now = Date.now();
++      cache = { ...cache, [filename]: { data, fetchedAt: now, detailsFetchedAt: now } };
++      loraKeywords.ingest(filename, data);
++      // Successful empty results are cached too; switching folders does not refetch them.
++      saveCache();
+     } catch (e) {
++      if (!isCurrent()) return;
+       const message = e instanceof Error ? e.message : String(e);
+       errors = { ...errors, [filename]: message };
+-      if (isAccessDeniedError(message)) {
+-        loraInfoAccessBlocked = message;
+-        fetchQueue = [];
+-      }
++      if (isAccessDeniedError(message)) loraInfoAccessBlocked = message;
++      // Keep the local cover and metadata already displayed.
+     } finally {
+-      loading = { ...loading, [filename]: false };
++      if (isCurrent()) detailsLoading = { ...detailsLoading, [filename]: false };
+     }
+   }
+ 
++  function invalidateLoraCache(filename: string, persist = true) {
++    localQueue.invalidate(filename);
++    detailsQueue.invalidate(filename);
++    localErrors = { ...localErrors, [filename]: "" };
++    errors = { ...errors, [filename]: "" };
++    loading = { ...loading, [filename]: false };
++    detailsLoading = { ...detailsLoading, [filename]: false };
++    imageIndex = { ...imageIndex, [filename]: 0 };
++    const previous = cache[filename];
++    if (previous) {
++      cache = { ...cache, [filename]: { ...previous, fetchedAt: 0, detailsFetchedAt: null } };
++    }
++    if (persist) saveCache();
++    // enqueue waits for an invalidated in-flight request before starting its replacement.
++    localQueue.enqueue(filename, filename === selectedLora);
++  }
++
+   function refetchLora(filename: string) {
+     loraInfoAccessBlocked = null;
+-    delete cache[filename];
+-    cache = { ...cache };
+-    saveCache();
+-    enqueueFetch(filename);
++    const url = currentImageUrl(filename);
++    if (url) retryImage(url);
++    invalidateLoraCache(filename);
++  }
++
++  function retryVisibleDetails() {
++    loraInfoAccessBlocked = null;
++    for (const filename of new Set([...visibleLoraNames, ...(selectedLora ? [selectedLora] : [])])) {
++      errors = { ...errors, [filename]: "" };
++      enqueueFetch(filename);
++    }
+   }
+ 
+-  // Only cards intersecting the viewport may fetch model metadata and thumbnails.
++  // Keyed cards can survive filters and sorting, so observe until the node is destroyed.
+   function lazyFetch(node: HTMLElement, filename: string) {
++    let visible = false;
++    function setVisible(nextVisible: boolean) {
++      if (visible === nextVisible || disposed) return;
++      visible = nextVisible;
++      const next = new Set(visibleLoraNames);
++      if (visible) next.add(filename);
++      else next.delete(filename);
++      visibleLoraNames = next;
++    }
+     const observer = new IntersectionObserver(
+-      (entries) => {
+-        if (entries[0]?.isIntersecting) {
+-          visibleLoraNames = new Set([...visibleLoraNames, filename]);
+-          enqueueFetch(filename);
+-          observer.disconnect();
+-        }
+-      },
+-      { threshold: 0.1 }
++      (entries) => setVisible(Boolean(entries[0]?.isIntersecting)),
++      { threshold: 0.1 },
+     );
+     observer.observe(node);
+     return {
+       destroy() {
+         observer.disconnect();
+-        if (visibleLoraNames.has(filename)) {
+-          const next = new Set(visibleLoraNames);
+-          next.delete(filename);
+-          visibleLoraNames = next;
+-        }
+-      }
++        setVisible(false);
++      },
+     };
+   }
+ 
++  $effect(() => {
++    const visible = [...visibleLoraNames];
++    const selected = selectedLora;
++    void pagedLoras;
++    void loadReady;
++    void localExpanded;
++    untrack(() => {
++      localQueue.prune();
++      detailsQueue.prune();
++      if (selected) enqueueFetch(selected);
++      for (const filename of visible) enqueueFetch(filename);
++    });
++  });
++
+   function getInfo(filename: string): LoraCivitaiInfo | null {
+     return cache[filename]?.data ?? null;
+   }
+@@ -595,12 +689,6 @@
+     if (prevUrl && !prevUrl.startsWith("data:")) resolveImage(prevUrl);
+   }
+ 
+-  async function invalidateLoraCache(filename: string) {
+-    delete cache[filename];
+-    cache = { ...cache };
+-    await fetchLoraInfo(filename);
+-  }
+-
+   async function setSidecarFromPreview(loraFilename: string) {
+     const url = currentImageUrl(loraFilename);
+     if (!url) {
+@@ -703,35 +791,70 @@
+     return locale.formatCompactCountUpperK(n);
+   }
+ 
+-  // Resolved data-URL cache: civitai url → "data:image/...;base64,..."
+-  // Populated lazily when an image tile becomes visible.
++  // Card and detail previews share one in-memory cache. The backend owns disk caching.
+   let resolvedImages = $state<Record<string, string>>({});
+-  let resolvingImages = new Set<string>();
++  let imageErrors = $state<Record<string, string>>({});
+ 
+-  async function resolveImage(url: string): Promise<void> {
+-    if (resolvedImages[url] || resolvingImages.has(url)) return;
+-    resolvingImages.add(url);
+-    try {
+-      const dataUrl = await fetchCachedImage(url);
+-      resolvedImages = { ...resolvedImages, [url]: dataUrl };
+-    } catch (e) {
+-      // Leave unresolved — the fallback placeholder will show. Log so a broken
+-      // preview fetch is diagnosable instead of silently blank.
+-      console.warn(`LoraGallery: failed to load preview ${url}`, e);
+-    } finally {
+-      resolvingImages.delete(url);
+-    }
++  function isImageNeeded(url: string): boolean {
++    return !disposed && [selectedLora, ...visibleLoraNames].some((filename) =>
++      filename && isLoraNeeded(filename) && currentImageUrl(filename) === url);
+   }
+ 
+-  // Keep cached previews lazy too: do not fetch every image in localStorage on startup.
+-  $effect(() => {
+-    if (!loadReady) return;
+-    for (const loraName of visibleLoraNames) {
+-      const url = currentImageUrl(loraName);
+-      if (url && !url.startsWith("data:") && !resolvedImages[url]) {
+-        void resolveImage(url);
++  const imageQueue = createKeyedRequestQueue({
++    concurrency: 3,
++    isNeeded: isImageNeeded,
++    run: async (url, isCurrent) => {
++      try {
++        const dataUrl = await fetchCachedImage(url);
++        if (isCurrent()) resolvedImages = { ...resolvedImages, [url]: dataUrl };
++      } catch (e) {
++        if (isCurrent()) imageErrors = { ...imageErrors, [url]: e instanceof Error ? e.message : String(e) };
+       }
+-    }
++    },
++  });
++
++  function resolvedImageUrl(url: string | null): string | null {
++    if (!url || imageErrors[url]) return null;
++    return url.startsWith("data:") ? url : (resolvedImages[url] ?? null);
++  }
++
++  function resolveImage(url: string) {
++    if (url.startsWith("data:") || resolvedImages[url] || imageErrors[url]) return;
++    imageQueue.enqueue(url, !!selectedLora && currentImageUrl(selectedLora) === url);
++  }
++
++  function retryImage(url: string) {
++    imageErrors = { ...imageErrors, [url]: "" };
++    const next = { ...resolvedImages };
++    delete next[url];
++    resolvedImages = next;
++    if (!url.startsWith("data:")) imageQueue.retry(url, !!selectedLora && currentImageUrl(selectedLora) === url);
++  }
++
++  function retryPreview(filename: string) {
++    const url = currentImageUrl(filename);
++    if (!url || url.startsWith("data:")) refetchLora(filename);
++    else retryImage(url);
++  }
++
++  function markImageFailed(url: string) {
++    imageErrors = { ...imageErrors, [url]: "圖片無法顯示，請重試。" };
++  }
++
++  // Track currently visible cards, plus the fixed selected preview. Leaving a
++  // folder drops only pending work; in-flight results remain useful in the cache.
++  $effect(() => {
++    const names = [selectedLora, ...visibleLoraNames].filter((name): name is string => !!name);
++    void pagedLoras;
++    void localExpanded;
++    void loadReady;
++    const urls = names.filter(isLoraNeeded).map(currentImageUrl).filter((url): url is string => !!url);
++    void resolvedImages;
++    void imageErrors;
++    untrack(() => {
++      imageQueue.prune();
++      for (const url of urls) resolveImage(url);
++    });
+   });
+ </script>
+ 
+@@ -957,9 +1080,7 @@
+         <button
+           type="button"
+           class="shrink-0 text-amber-100 underline hover:text-white"
+-          onclick={() => {
+-            loraInfoAccessBlocked = null;
+-          }}
++          onclick={retryVisibleDetails}
+         >
+           {locale.t("common.retry")}
+         </button>
+@@ -984,13 +1105,12 @@
+   {:else}
+     {#snippet loraCard(loraName: string)}
+         {@const info = getInfo(loraName)}
+-        {@const isLoading = loading[loraName]}
+-        {@const error = errors[loraName]}
++        {@const isLoading = loading[loraName] || detailsLoading[loraName]}
++        {@const error = localErrors[loraName] || errors[loraName]}
+         {@const accessDenied = !!error && isAccessDeniedError(error)}
+         {@const imgUrl = currentImageUrl(loraName)}
+-        {@const resolvedUrl = imgUrl
+-          ? (imgUrl.startsWith("data:") ? imgUrl : (resolvedImages[imgUrl] ?? null))
+-          : null}
++        {@const resolvedUrl = resolvedImageUrl(imgUrl)}
++        {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
+         {@const imgCount = getDisplayImages(loraName).length}
+         {@const imgIdx = imageIndex[loraName] ?? 0}
+         {@const isSelected = selectedLora === loraName}
+@@ -1014,19 +1134,28 @@
+                 {locale.t('lora.on')}
+               </div>
+             {/if}
+-            {#if isLoading || (imgUrl && !resolvedUrl)}
+-              <div class="absolute inset-0 flex items-center justify-center">
+-                <div class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
+-              </div>
+-            {:else if resolvedUrl}
++            {#if resolvedUrl}
+               <img
+                 src={resolvedUrl}
+                 alt={displayName(loraName)}
+                 class="w-full h-full object-cover"
++                loading="lazy"
++                decoding="async"
++                onerror={() => { if (imgUrl) markImageFailed(imgUrl); }}
+               />
+               {#if imgUrl}
+                 <ModelPreviewActions imageUrl={imgUrl} modelLabel={displayName(loraName)} />
+               {/if}
++            {:else if previewError}
++              <div class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-2">
++                <span class="text-center text-[10px] text-neutral-400" title={previewError}>縮圖載入失敗</span>
++                <button type="button" class="text-[10px] text-indigo-300 hover:underline"
++                  onclick={(e) => { e.stopPropagation(); retryPreview(loraName); }}>重試圖片</button>
++              </div>
++            {:else if isLoading || (imgUrl && isLoraNeeded(loraName))}
++              <div class="absolute inset-0 flex items-center justify-center">
++                <div class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
++              </div>
+             {:else if error}
+               <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-2">
+                 <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-neutral-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+@@ -1219,12 +1348,19 @@
+           </div>
+           {#each pagedLoras as loraName (loraName)}
+             {@const imgUrl = currentImageUrl(loraName)}
+-            {@const thumbUrl = imgUrl ? (imgUrl.startsWith("data:") ? imgUrl : resolvedImages[imgUrl]) : null}
++            {@const thumbUrl = resolvedImageUrl(imgUrl)}
++            {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
+             {@const active = isLoraEnabled(loraName)}
+             <div use:lazyFetch={loraName} class="grid grid-cols-[44px_minmax(100px,2fr)_minmax(55px,1fr)_minmax(60px,1fr)_55px_36px] items-center gap-2 rounded border px-1 py-1 transition-colors {active ? 'border-indigo-500/60 bg-indigo-500/15' : 'border-neutral-800 hover:bg-neutral-800/60'}">
+               <button type="button" class="col-span-5 grid grid-cols-[44px_minmax(100px,2fr)_minmax(55px,1fr)_minmax(60px,1fr)_55px] items-center gap-2 text-left" aria-pressed={active}
+                 onclick={() => { selectLora(loraName); toggleLoraByName(loraName); }}>
+-                {#if thumbUrl}<img src={thumbUrl} alt="" class="h-10 w-10 rounded object-cover" />{:else}<span class="flex h-10 w-10 items-center justify-center rounded bg-neutral-800 text-neutral-600">▧</span>{/if}
++                {#if thumbUrl}
++                  <img src={thumbUrl} alt="" class="h-10 w-10 rounded object-cover" loading="lazy" decoding="async"
++                    onerror={() => { if (imgUrl) markImageFailed(imgUrl); }} />
++                {:else}
++                  <span class="flex h-10 w-10 items-center justify-center rounded bg-neutral-800 text-neutral-500"
++                    title={previewError ? "縮圖載入失敗，開啟詳細資訊可重試" : "尚無模型縮圖"}>{previewError ? "!" : "▧"}</span>
++                {/if}
+                 <span class="truncate font-medium text-neutral-200" title={loraName}>{displayName(loraName)}{active ? " ✓" : ""}</span>
+                 <span class="truncate text-neutral-400" title={localTypes(loraName)}>{localTypes(loraName)}</span>
+                 <span class="truncate text-neutral-400" title={localBase(loraName)}>{localBase(loraName)}</span>
+@@ -1274,15 +1410,30 @@
+       {@const info = getInfo(selectedLora)}
+       {@const file = getLocalFile(selectedLora)}
+       {@const imgUrl = currentImageUrl(selectedLora)}
+-      {@const resolved = imgUrl ? (imgUrl.startsWith("data:") ? imgUrl : resolvedImages[imgUrl]) : null}
++      {@const resolved = resolvedImageUrl(imgUrl)}
++      {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
++      {@const infoError = localErrors[selectedLora] || errors[selectedLora]}
+       <div class="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">
+         <div class="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900">
+           {#if resolved}
+-            <img src={resolved} alt={displayName(selectedLora)} class="h-full w-full object-contain" />
++            <img src={resolved} alt={displayName(selectedLora)} class="h-full w-full object-contain" decoding="async"
++              onerror={() => { if (imgUrl) markImageFailed(imgUrl); }} />
++          {:else if previewError}
++            <div class="space-y-2 p-3 text-center">
++              <p class="text-neutral-400" title={previewError}>縮圖載入失敗</p>
++              <button type="button" class="text-indigo-300 hover:underline" onclick={() => retryPreview(selectedLora!)}>重試圖片</button>
++            </div>
++          {:else if loading[selectedLora] || detailsLoading[selectedLora] || imgUrl}
++            <span class="text-neutral-400">正在載入縮圖…</span>
+           {:else}
+             <span class="text-neutral-500">尚無模型縮圖</span>
+           {/if}
+         </div>
++        {#if infoError}
++          <p class="text-[11px] text-amber-300" title={infoError}>模型資訊讀取失敗。
++            <button type="button" class="underline" onclick={() => refetchLora(selectedLora!)}>重試</button>
++          </p>
++        {/if}
+         <div>
+           <h4 class="break-all text-sm font-medium text-neutral-100">{displayName(selectedLora)}</h4>
+           <p class="mt-1 break-all text-[11px] text-neutral-500">{localTypes(selectedLora)} · {localBase(selectedLora)}</p>
+diff --git a/src/lib/utils/api.ts b/src/lib/utils/api.ts
+index 93338fb..358c6c2 100644
+--- a/src/lib/utils/api.ts
++++ b/src/lib/utils/api.ts
+@@ -1320,10 +1320,26 @@ export interface CheckpointCivitaiInfo {
+   modelspec_tags?: string;
+ }
+ 
+-export async function getLoraCivitaiInfo(
+-  filename: string
++const loraInfoRequests = new Map<string, Promise<LoraCivitaiInfo>>();
++
++/** localOnly reads the existing cover and header without hashing weights or calling CivitAI. */
++export function getLoraCivitaiInfo(
++  filename: string,
++  options: { localOnly?: boolean } = {},
+ ): Promise<LoraCivitaiInfo> {
+-  return ipcInvoke("get_lora_civitai_info", { filename });
++  const localOnly = options.localOnly === true;
++  const key = JSON.stringify([filename, localOnly]);
++  const pending = loraInfoRequests.get(key);
++  if (pending) return pending;
++
++  const request = ipcInvoke<LoraCivitaiInfo>("get_lora_civitai_info", {
++    filename,
++    localOnly,
++  }).finally(() => {
++    loraInfoRequests.delete(key);
++  });
++  loraInfoRequests.set(key, request);
++  return request;
+ }
+ 
+ export async function getCheckpointCivitaiInfo(
+diff --git a/src/lib/utils/keyedRequestQueue.ts b/src/lib/utils/keyedRequestQueue.ts
+new file mode 100644
+--- /dev/null
++++ b/src/lib/utils/keyedRequestQueue.ts
+@@ -0,0 +1,71 @@
++/** A bounded queue shared by a view's local metadata, remote metadata and image requests.
++ * Invalidating an active key makes its result stale; a later enqueue runs only
++ * after that old request settles, so API-level in-flight deduplication stays safe.
++ */
++export function createKeyedRequestQueue(options: {
++  concurrency: number;
++  isNeeded: (key: string) => boolean;
++  run: (key: string, isCurrent: () => boolean) => Promise<void>;
++  onError?: (key: string, error: unknown) => void;
++}) {
++  let pending: string[] = [];
++  const active = new Map<string, number>();
++  const revisions = new Map<string, number>();
++  let stopped = false;
++  const limit = Math.max(1, Math.floor(options.concurrency));
++  const revision = (key: string) => revisions.get(key) ?? 0;
++
++  function drain() {
++    if (stopped) return;
++    pending = pending.filter(options.isNeeded);
++    while (active.size < limit) {
++      const index = pending.findIndex((key) => !active.has(key));
++      if (index < 0) return;
++      const key = pending.splice(index, 1)[0];
++      const startedAt = revision(key);
++      active.set(key, startedAt);
++      const isCurrent = () => !stopped && revision(key) === startedAt;
++      void Promise.resolve()
++        .then(() => {
++          if (isCurrent() && options.isNeeded(key)) return options.run(key, isCurrent);
++        })
++        .catch((error) => options.onError?.(key, error))
++        .finally(() => {
++          active.delete(key);
++          drain();
++        });
++    }
++  }
++
++  function enqueue(key: string, priority = false) {
++    if (stopped || !options.isNeeded(key)) return;
++    if (active.has(key) && active.get(key) === revision(key)) return;
++    const index = pending.indexOf(key);
++    if (index >= 0) {
++      if (!priority) return;
++      pending.splice(index, 1);
++    }
++    if (priority) pending.unshift(key);
++    else pending.push(key);
++    drain();
++  }
++
++  function invalidate(key: string) {
++    revisions.set(key, revision(key) + 1);
++    pending = pending.filter((entry) => entry !== key);
++  }
++
++  return {
++    enqueue,
++    invalidate,
++    retry(key: string, priority = false) {
++      invalidate(key);
++      enqueue(key, priority);
++    },
++    prune: drain,
++    stop() {
++      stopped = true;
++      pending = [];
++    },
++  };
++}
+diff --git a/scripts/tests/keyedRequestQueue.test.ts b/scripts/tests/keyedRequestQueue.test.ts
+new file mode 100644
+--- /dev/null
++++ b/scripts/tests/keyedRequestQueue.test.ts
+@@ -0,0 +1,104 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { setImmediate as nextTurn } from "node:timers/promises";
++import { createKeyedRequestQueue } from "../../src/lib/utils/keyedRequestQueue.js";
++
++function deferred() {
++  let resolve!: () => void;
++  const promise = new Promise<void>((done) => { resolve = done; });
++  return { promise, resolve };
++}
++
++test("visible requests are bounded, deduplicated, prioritized and pruned", async () => {
++  const needed = new Set(["a", "b", "c", "selected"]);
++  const gates = new Map<string, ReturnType<typeof deferred>>();
++  const started: string[] = [];
++  let concurrent = 0;
++  let peak = 0;
++  const queue = createKeyedRequestQueue({
++    concurrency: 2,
++    isNeeded: (key) => needed.has(key),
++    run: async (key) => {
++      started.push(key);
++      concurrent += 1;
++      peak = Math.max(peak, concurrent);
++      const gate = deferred();
++      gates.set(key, gate);
++      await gate.promise;
++      concurrent -= 1;
++    },
++  });
++  queue.enqueue("a");
++  queue.enqueue("b");
++  queue.enqueue("c");
++  queue.enqueue("c");
++  queue.enqueue("selected", true);
++  await nextTurn();
++  assert.deepEqual(started, ["a", "b"]);
++  gates.get("a")!.resolve();
++  await nextTurn();
++  assert.deepEqual(started, ["a", "b", "selected"]);
++  needed.delete("c");
++  queue.prune();
++  gates.get("b")!.resolve();
++  gates.get("selected")!.resolve();
++  await nextTurn();
++  assert.equal(peak, 2);
++  assert.deepEqual(started, ["a", "b", "selected"]);
++  queue.stop();
++});
++
++test("cover invalidation ignores stale results and waits before refetching the same key", async () => {
++  const gates: ReturnType<typeof deferred>[] = [];
++  const applied: number[] = [];
++  const queue = createKeyedRequestQueue({
++    concurrency: 4,
++    isNeeded: () => true,
++    run: async (_key, isCurrent) => {
++      const index = gates.length;
++      const gate = deferred();
++      gates.push(gate);
++      await gate.promise;
++      if (isCurrent()) applied.push(index);
++    },
++  });
++  queue.enqueue("cover");
++  await nextTurn();
++  queue.enqueue("cover");
++  queue.retry("cover", true);
++  await nextTurn();
++  assert.equal(gates.length, 1, "the invalidated request still owns the in-flight API key");
++  gates[0].resolve();
++  await nextTurn();
++  assert.equal(gates.length, 2);
++  assert.deepEqual(applied, []);
++  gates[1].resolve();
++  await nextTurn();
++  assert.deepEqual(applied, [1]);
++  queue.stop();
++});
++
++test("unmount drops pending work and prevents active results from updating the view", async () => {
++  const gate = deferred();
++  const started: string[] = [];
++  const applied: string[] = [];
++  const queue = createKeyedRequestQueue({
++    concurrency: 1,
++    isNeeded: () => true,
++    run: async (key, isCurrent) => {
++      started.push(key);
++      await gate.promise;
++      if (isCurrent()) applied.push(key);
++    },
++  });
++  queue.enqueue("visible");
++  queue.enqueue("waiting");
++  await nextTurn();
++  queue.stop();
++  gate.resolve();
++  await nextTurn();
++  queue.enqueue("after-unmount");
++  await nextTurn();
++  assert.deepEqual(started, ["visible"]);
++  assert.deepEqual(applied, []);
++});
