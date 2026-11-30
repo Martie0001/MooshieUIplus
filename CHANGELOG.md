@@ -4,11 +4,27 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.4.0`（整合 MooshieUI 2.4.13）；實際公開發布狀態以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.4.0 適配 `2.4.13`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.4.1`（整合 MooshieUI 2.4.16）；實際公開發布狀態以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.4.1 適配 `2.4.16`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.4.1] — 2026-11-30（MooshieUI 2.4.16）
+
+### 升版與相容
+- 上游 MooshieUI 2.4.13 → 2.4.16，保留 2.4.14～2.4.16 的 Genericise、角色 PNG 匯出、`mooshieui://` Deep Link、Enhance live prompt 與 Precise Reference pruning；既有 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0、Creative Tools 0.6.0 版次不變。
+- Module Manager 0.4.1：允許 2.4.13／2.4.14／2.4.15 升級至 2.4.16；B installer 對目前使用者 HKCU 註冊 `mooshieui://`，並將既有 URI scheme 狀態納入安裝備份、失敗回復與還原。
+- 2.4.16 required ComfyUI node class 仍為 28 個，與 2.4.13 清單相同；完整整合補丁與 Creative Tools 版本專用差異補丁已產生並通過 reverse apply check。
+
+### 實際驗證
+- Vite production build exit 0；i18n parity、portal check、Svelte type check 均 exit 0。上游 Guardrails 方式 bundled logic tests 40/40 通過，包含 Prompt／LoRA queue、Deep Link、Genericise 與 Precise Reference。
+- Rust server-mode `cargo check --no-default-features --features server` 完成，13 warnings、無 error。Tauri production release build 完成（`release` optimized，10m43s），build log 中 `cargo:rustc-cfg=dev` 命中 0；正式 EXE ProductVersion／FileVersion 2.4.16，103,815,168 bytes，SHA256 `D922101F11B265C4E13701E7E480BE866709E0D4CCE3318382F5A8D7686795B4`。
+- 本機正式部署完成：Manager 0.4.1.0 `--check` exit 0；`mooshieui://` 已寫入 HKCU 並指向正式 EXE；ComfyUI `/object_info` 28/28 必要節點全部載入，queue running/pending 皆為 0。實際 MooshieUI 視窗已啟動並顯示 v2.4.16，Windows UI Automation 讀取 332 個介面節點，未發現 `ERR_CONNECTION_REFUSED`、`Failed to start ComfyUI` 或 required nodes 缺失訊息。
+
+### 已知問題
+- 外部程式實際點擊 `mooshieui://` 的端到端行為與 registry 還原尚未另做破壞性驗收；完整桌面互動、端到端生圖與跨機乾淨安裝仍未全面驗收。
+- 選用 AnimaRefAdapter／IPAdapter／SeedVR2 模型未下載；本版本不附這些選用權重。
 
 ## [0.4.0] — 2026-11-30（MooshieUI 2.4.13）
 
@@ -26,7 +42,7 @@
 
 ### 已知問題
 - AnimaRefAdapter／LoRA、IPAdapter Plus／CLIP ViT-H 及 SeedVR2 專用權重缺件；未下載模型。Qwen 參考效果、擴圖接縫與姿勢品質留待使用者驗收。桌面操作工具 DACL 權限阻礙已記錄，未修改權限。
-- 本版本發布標籤為 `v0.4.0-mooshieui-2.4.13`；本機正式部署、跨機安裝與完整生圖仍未驗收，不宣稱通過。
+- 0.4.0 已正式部署並發布為 `v0.4.0-mooshieui-2.4.13`；完整生圖與跨機乾淨安裝仍未宣稱通過。
 
 ## [0.3.10] — 2026-11-29（整合 MooshieUI 2.4.13）
 

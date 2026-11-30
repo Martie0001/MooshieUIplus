@@ -9,6 +9,65 @@ $packageRoot = if ($PackageRoot) { (Resolve-Path -LiteralPath $PackageRoot).Path
 $payload = Join-Path $packageRoot "payload\comfyui-desktop.exe"
 $manifestFile = Join-Path $packageRoot "manifest.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
+$manifest = $null
+$restoreRecord = $null
+$restoreBackupFolder = ""
+$deepLinkScheme = ""
+
+function Get-DeepLinkRegistryPath([string]$Scheme) {
+  return "Registry::HKEY_CURRENT_USER\Software\Classes\$Scheme"
+}
+function Get-DeepLinkCommand([string]$Scheme) {
+  $commandPath = Join-Path (Get-DeepLinkRegistryPath $Scheme) "shell\open\command"
+  if (-not (Test-Path -LiteralPath $commandPath)) { return $null }
+  return [string](Get-Item -LiteralPath $commandPath).GetValue("")
+}
+function Test-DeepLinkRegistration([string]$Scheme, [string]$ExePath) {
+  $root = Get-DeepLinkRegistryPath $Scheme
+  if (-not (Test-Path -LiteralPath $root)) { return $false }
+  $item = Get-Item -LiteralPath $root
+  $properties = Get-ItemProperty -LiteralPath $root
+  if ([string]$item.GetValue("") -ne "URL:MooshieUI Protocol") { return $false }
+  if ($properties.PSObject.Properties.Name -notcontains "URL Protocol") { return $false }
+  $expectedCommand = '"' + $ExePath + '" "%1"'
+  return (Get-DeepLinkCommand $Scheme) -eq $expectedCommand
+}
+function Set-DeepLinkRegistration([string]$Scheme, [string]$ExePath) {
+  $root = Get-DeepLinkRegistryPath $Scheme
+  $commandPath = Join-Path $root "shell\open\command"
+  New-Item -Path $root -Force | Out-Null
+  Set-Item -LiteralPath $root -Value "URL:MooshieUI Protocol"
+  New-ItemProperty -LiteralPath $root -Name "URL Protocol" -Value "" -PropertyType String -Force | Out-Null
+  New-Item -Path $commandPath -Force | Out-Null
+  Set-Item -LiteralPath $commandPath -Value ('"' + $ExePath + '" "%1"')
+  if (-not (Test-DeepLinkRegistration $Scheme $ExePath)) {
+    throw "Windows Deep Link 註冊校驗失敗：$Scheme"
+  }
+}
+function Backup-DeepLinkRegistration([string]$Scheme, [string]$Folder) {
+  $root = Get-DeepLinkRegistryPath $Scheme
+  $exists = Test-Path -LiteralPath $root
+  if ($exists) {
+    $nativeKey = "HKCU\Software\Classes\$Scheme"
+    $backupFile = Join-Path $Folder "deep-link.reg"
+    & reg.exe export $nativeKey $backupFile /y | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $backupFile)) {
+      throw "Deep Link 登錄備份失敗，停止安裝。"
+    }
+  }
+  return $exists
+}
+function Restore-DeepLinkRegistration([string]$Scheme, [string]$Folder, $Record) {
+  if (-not $Scheme -or -not $Record) { return }
+  $root = Get-DeepLinkRegistryPath $Scheme
+  if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+  if ($Record.deepLinkKeyExisted -eq $true) {
+    $backupFile = Join-Path $Folder "deep-link.reg"
+    if (-not (Test-Path -LiteralPath $backupFile)) { throw "Deep Link 還原資料遺失。" }
+    & reg.exe import $backupFile | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Deep Link 登錄還原失敗。" }
+  }
+}
 
 if (-not $AppExe) {
   $sibling = Join-Path (Split-Path -Parent $packageRoot) "MooshieUI\comfyui-desktop.exe"
@@ -42,14 +101,19 @@ if ($Restore) {
         (Get-FileHash -LiteralPath $savedExe -Algorithm SHA256).Hash -eq $record.originalSha256
     } | Select-Object -First 1
   if (-not $last) { throw "此 MooshieUI 安裝位置沒有可還原的 EXE 備份。" }
-  $source = Join-Path $last.DirectoryName "comfyui-desktop.exe"
+  $restoreBackupFolder = $last.DirectoryName
+  $restoreRecord = Get-Content -LiteralPath $last.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($restoreRecord.PSObject.Properties.Name -contains "deepLinkScheme") {
+    $deepLinkScheme = [string]$restoreRecord.deepLinkScheme
+  }
+  $source = Join-Path $restoreBackupFolder "comfyui-desktop.exe"
   $expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 } else {
   if (-not (Test-Path -LiteralPath $manifestFile) -or -not (Test-Path -LiteralPath $payload)) {
     throw "安裝包缺少 manifest.json 或整合版執行檔。"
   }
   $manifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
-  $approvedUpgrade = ($targetVersion -in @("2.3.49","2.3.50") -and $manifest.mooshieuiVersion -eq "2.3.51") -or ($targetVersion -eq "2.3.51" -and $manifest.mooshieuiVersion -eq "2.4.0") -or ($targetVersion -in @("2.3.51","2.4.0") -and $manifest.mooshieuiVersion -eq "2.4.4") -or ($targetVersion -in @("2.4.0","2.4.4") -and $manifest.mooshieuiVersion -eq "2.4.6") -or ($targetVersion -in @("2.4.4","2.4.6") -and $manifest.mooshieuiVersion -eq "2.4.7") -or ($targetVersion -eq "2.4.7" -and $manifest.mooshieuiVersion -eq "2.4.11") -or ($targetVersion -eq "2.4.11" -and $manifest.mooshieuiVersion -eq "2.4.13")
+  $approvedUpgrade = ($targetVersion -in @("2.3.49","2.3.50") -and $manifest.mooshieuiVersion -eq "2.3.51") -or ($targetVersion -eq "2.3.51" -and $manifest.mooshieuiVersion -eq "2.4.0") -or ($targetVersion -in @("2.3.51","2.4.0") -and $manifest.mooshieuiVersion -eq "2.4.4") -or ($targetVersion -in @("2.4.0","2.4.4") -and $manifest.mooshieuiVersion -eq "2.4.6") -or ($targetVersion -in @("2.4.4","2.4.6") -and $manifest.mooshieuiVersion -eq "2.4.7") -or ($targetVersion -eq "2.4.7" -and $manifest.mooshieuiVersion -eq "2.4.11") -or ($targetVersion -eq "2.4.11" -and $manifest.mooshieuiVersion -eq "2.4.13") -or ($targetVersion -in @("2.4.13","2.4.14","2.4.15") -and $manifest.mooshieuiVersion -eq "2.4.16")
   if ((-not $approvedUpgrade -and $manifest.mooshieuiVersion -ne $targetVersion) -or
       -not $manifest.payloadSha256 -or
       ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ne $manifest.payloadSha256)) {
@@ -99,8 +163,14 @@ if ($Restore) {
       }
     }
   }
+  if ($manifest.PSObject.Properties.Name -contains "deepLinkScheme") {
+    $deepLinkScheme = [string]$manifest.deepLinkScheme
+  }
   $source = $payload
   $expected = [string]$manifest.payloadSha256
+}
+if ($deepLinkScheme -and $deepLinkScheme -ne "mooshieui") {
+  throw "不支援的 Deep Link scheme：$deepLinkScheme"
 }
 
 $currentHash = (Get-FileHash -LiteralPath $AppExe -Algorithm SHA256).Hash
@@ -126,9 +196,17 @@ if ($nodeFiles.Count -gt 0 -and
      (Get-FileHash -LiteralPath $launcherTarget -Algorithm SHA256).Hash -ne [string]$manifest.ensureBackendSha256)) {
   $needsNodes = $true
 }
+$needsDeepLink = $false
+if ($deepLinkScheme) {
+  $needsDeepLink = if ($Restore) { $true } else { -not (Test-DeepLinkRegistration $deepLinkScheme $AppExe) }
+}
 Write-Output "已確認 MooshieUI $targetVersion，路徑：$AppExe"
-if ($VerifyOnly) { Write-Output "驗證完成：版本與安裝包及執行元件檢查通過，未修改正式程式。"; exit 0 }
-if (-not $needsExe -and -not $needsRuntime -and -not $needsNodes) {
+if ($VerifyOnly) {
+  $deepLinkStatus = if (-not $deepLinkScheme) { "未要求" } elseif ($needsDeepLink) { "待安裝" } else { "已符合" }
+  Write-Output "驗證完成：版本與安裝包及執行元件檢查通過；Deep Link：$deepLinkStatus。未修改正式程式。"
+  exit 0
+}
+if (-not $needsExe -and -not $needsRuntime -and -not $needsNodes -and -not $needsDeepLink) {
   Write-Output "EXE 與資源檔案已符合套件；仍需檢查 ComfyUI 實際載入全部必要節點。"
   if (Test-Path -LiteralPath $launcherTarget) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcherTarget -RepairOnly
@@ -168,14 +246,23 @@ if ($protectedTarget -and -not $isAdmin) {
 $backupFolder = Join-Path $backupRoot (Get-Date -Format "yyyyMMdd-HHmmss-fff")
 New-Item -ItemType Directory -Path $backupFolder -Force | Out-Null
 $backupExe = Join-Path $backupFolder "comfyui-desktop.exe"
-if ($needsExe) {
-  Copy-Item -LiteralPath $AppExe -Destination $backupExe -ErrorAction Stop
-  if ((Get-FileHash -LiteralPath $backupExe -Algorithm SHA256).Hash -ne $currentHash) {
-    throw "目前執行檔備份驗證失敗，未執行替換。"
-  }
-  [ordered]@{ appExe=$AppExe; appVersion=$targetVersion; originalSha256=$currentHash; createdAt=(Get-Date).ToString("o") } |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $backupFolder "backup.json") -Encoding UTF8
+Copy-Item -LiteralPath $AppExe -Destination $backupExe -ErrorAction Stop
+if ((Get-FileHash -LiteralPath $backupExe -Algorithm SHA256).Hash -ne $currentHash) {
+  throw "目前執行檔備份驗證失敗，未執行替換。"
 }
+$deepLinkKeyExisted = $false
+if ($deepLinkScheme) {
+  $deepLinkKeyExisted = Backup-DeepLinkRegistration $deepLinkScheme $backupFolder
+}
+$backupRecord = [ordered]@{
+  appExe = $AppExe
+  appVersion = $targetVersion
+  originalSha256 = $currentHash
+  createdAt = (Get-Date).ToString("o")
+  deepLinkScheme = $deepLinkScheme
+  deepLinkKeyExisted = [bool]$deepLinkKeyExisted
+}
+$backupRecord | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $backupFolder "backup.json") -Encoding UTF8
 $runtimePrevious = @{}
 if ($needsRuntime) {
   foreach ($item in $runtimeFiles) {
@@ -238,7 +325,15 @@ try {
       }
     }
   }
+  if ($needsDeepLink) {
+    if ($Restore) {
+      Restore-DeepLinkRegistration $deepLinkScheme $restoreBackupFolder $restoreRecord
+    } else {
+      Set-DeepLinkRegistration $deepLinkScheme $AppExe
+    }
+  }
 } catch {
+  $installError = $_.Exception.Message
   if ($needsExe -and (Test-Path -LiteralPath $backupExe)) {
     Copy-Item -LiteralPath $backupExe -Destination $AppExe -Force
   }
@@ -263,7 +358,14 @@ try {
       Copy-Item -LiteralPath $nodePrevious['ensure_backend.ps1'] -Destination $launcherTarget -Force
     } elseif (Test-Path -LiteralPath $launcherTarget) { Remove-Item -LiteralPath $launcherTarget -Force }
   }
-  throw "安裝失敗，已還原本次變動：" + $_.Exception.Message
+  if ($deepLinkScheme) {
+    try {
+      Restore-DeepLinkRegistration $deepLinkScheme $backupFolder $backupRecord
+    } catch {
+      throw "安裝失敗，且 Deep Link 還原失敗：" + $_.Exception.Message + "；原始錯誤：" + $installError
+    }
+  }
+  throw "安裝失敗，已還原本次變動：" + $installError
 }
 if ($needsNodes -and (Test-Path -LiteralPath (Join-Path $appRoot 'data\config.json'))) {
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcherTarget -RepairOnly
@@ -271,4 +373,5 @@ if ($needsNodes -and (Test-Path -LiteralPath (Join-Path $appRoot 'data\config.js
     throw '節點資源已安裝，但 ComfyUI 必要節點尚未載入，尚未通過啟動驗收。'
   }
 }
-Write-Output "MooshieUIplus 已安裝。Prompt Generator 執行元件位於：$runtimeTarget；使用此功能前仍需安裝並啟動 Ollama."
+$deepLinkMessage = if ($deepLinkScheme) { "；Windows Deep Link：${deepLinkScheme}://" } else { "" }
+Write-Output "MooshieUIplus 已安裝。Prompt Generator 執行元件位於：$runtimeTarget；使用此功能前仍需安裝並啟動 Ollama$deepLinkMessage."

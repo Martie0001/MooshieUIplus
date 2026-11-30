@@ -32,7 +32,7 @@ $payload = Join-Path $root "payload\comfyui-desktop.exe"
 $settingsFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\manager-settings.json"
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
-$managerVersion = "0.4.0"
+$managerVersion = "0.4.1"
 if ($Action) {
   if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) { throw "找不到 MooshieUI 主程式。" }
   if ($Action -in @("Check","Update")) {
@@ -200,7 +200,7 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.13`nCreative Tools 五項工具已改善；完整操作及生圖尚待驗收，部分功能需另備模型。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.16`nCreative Tools 0.6.0 與其他既有模組版次不變；2.4.16 新增的 mooshieui:// Deep Link 由安裝器處理。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
@@ -279,7 +279,8 @@ function Refresh-Info {
   if((Test-Path -LiteralPath $manifestFile) -and (Test-Path -LiteralPath $payload)){
     try{
       $m=Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8|ConvertFrom-Json
-      if(($m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50"))) -and (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -eq $m.payloadSha256){
+      $localCompatible = $m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50")) -or ($m.mooshieuiVersion -eq "2.4.16" -and $version -in @("2.4.13","2.4.14","2.4.15"))
+      if($localCompatible -and (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -eq $m.payloadSha256){
         $LocalButton.IsEnabled=$true
         $LocalStatus.Text="已找到本地套件：$($m.release)"
       }else{$LocalStatus.Text="本地套件與 MooshieUI 版本不相容"}

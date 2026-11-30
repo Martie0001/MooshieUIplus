@@ -20,6 +20,17 @@ $exeHash = (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash
 $cacheRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\cache\releases"
 if (-not $TempRoot) { $TempRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\temp" }
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
+function Test-DeepLinkRegistration([string]$Scheme, [string]$ExePath) {
+  if (-not $Scheme) { return $true }
+  if ($Scheme -ne "mooshieui") { return $false }
+  $root = "Registry::HKEY_CURRENT_USER\Software\Classes\$Scheme"
+  $commandPath = Join-Path $root "shell\open\command"
+  if (-not (Test-Path -LiteralPath $root) -or -not (Test-Path -LiteralPath $commandPath)) { return $false }
+  $properties = Get-ItemProperty -LiteralPath $root
+  if ($properties.PSObject.Properties.Name -notcontains "URL Protocol") { return $false }
+  $expected = '"' + $ExePath + '" "%1"'
+  return [string](Get-Item -LiteralPath $commandPath).GetValue("") -eq $expected
+}
 $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=30" -Headers $headers -TimeoutSec 25
 $selected = $null
 foreach ($release in ($releases | Sort-Object -Property published_at -Descending)) {
@@ -27,7 +38,7 @@ foreach ($release in ($releases | Sort-Object -Property published_at -Descending
   foreach ($asset in @($release.assets)) {
     if ($asset.name -match '^MooshieUIplus-B-Windows-(\d+\.\d+\.\d+)(?:-[A-Za-z0-9._-]+)?\.zip$') {
       $offeredBase = [string]$Matches[1]
-      $approvedUpgrade = ($offeredBase -eq "2.3.51" -and $baseVersion -in @("2.3.49","2.3.50")) -or ($offeredBase -eq "2.4.0" -and $baseVersion -eq "2.3.51") -or ($offeredBase -eq "2.4.4" -and $baseVersion -in @("2.3.51","2.4.0")) -or ($offeredBase -eq "2.4.6" -and $baseVersion -in @("2.4.0","2.4.4")) -or ($offeredBase -eq "2.4.7" -and $baseVersion -in @("2.4.4","2.4.6")) -or ($offeredBase -eq "2.4.11" -and $baseVersion -eq "2.4.7") -or ($offeredBase -eq "2.4.13" -and $baseVersion -eq "2.4.11")
+      $approvedUpgrade = ($offeredBase -eq "2.3.51" -and $baseVersion -in @("2.3.49","2.3.50")) -or ($offeredBase -eq "2.4.0" -and $baseVersion -eq "2.3.51") -or ($offeredBase -eq "2.4.4" -and $baseVersion -in @("2.3.51","2.4.0")) -or ($offeredBase -eq "2.4.6" -and $baseVersion -in @("2.4.0","2.4.4")) -or ($offeredBase -eq "2.4.7" -and $baseVersion -in @("2.4.4","2.4.6")) -or ($offeredBase -eq "2.4.11" -and $baseVersion -eq "2.4.7") -or ($offeredBase -eq "2.4.13" -and $baseVersion -eq "2.4.11") -or ($offeredBase -eq "2.4.16" -and $baseVersion -in @("2.4.13","2.4.14","2.4.15"))
       if ($offeredBase -eq $baseVersion -or $approvedUpgrade) {
         $selected = [pscustomobject]@{ release=$release; asset=$asset; targetBaseVersion=$offeredBase }
         break
@@ -54,6 +65,7 @@ $needsExe = $true
 $needsManager = $true
 $needsRuntime = $false
 $needsNodes = $false
+$needsDeepLink = $false
 if ($sidecarAsset.Count -eq 1) {
   $sidecarUrl = [string]$sidecarAsset[0].browser_download_url
   if ($sidecarUrl -notmatch '^https://github\.com/Martie0001/MooshieUIplus/releases/download/') {
@@ -69,6 +81,11 @@ if ($sidecarAsset.Count -eq 1) {
     throw "GitHub 更新資訊版本或校驗資料有誤。"
   }
   $needsExe = $exeHash -ne [string]$updateInfo.payloadSha256
+  if ($updateInfo.PSObject.Properties.Name -contains "deepLinkScheme") {
+    $scheme = [string]$updateInfo.deepLinkScheme
+    if ($scheme -and $scheme -ne "mooshieui") { throw "GitHub 更新資訊包含不支援的 Deep Link scheme。" }
+    $needsDeepLink = -not (Test-DeepLinkRegistration $scheme $appExe)
+  }
   if ($updateInfo.promptRuntimeSha256) {
     $runtimeDir = Join-Path (Split-Path -Parent $appExe) "MooshieUIplus\PromptGenerator"
     foreach ($item in @(
@@ -111,7 +128,7 @@ if ($sidecarAsset.Count -eq 1) {
       $needsManager = $true
     }
   }
-  if ($needsManager -and -not $needsExe -and -not $needsRuntime -and -not $needsNodes) {
+  if ($needsManager -and -not $needsExe -and -not $needsRuntime -and -not $needsNodes -and -not $needsDeepLink) {
     $managerAssetName = [string]$updateInfo.managerAsset
     $managerAsset = @($release.assets | Where-Object { $_.name -eq $managerAssetName } | Select-Object -First 1)
     if ($managerAsset.Count -ne 1 -or $managerAssetName -notmatch '^MooshieUIplus-Manager-[a-zA-Z0-9._-]+\.zip$') {
@@ -131,7 +148,7 @@ if ($sidecarAsset.Count -eq 1) {
   }
 }
 $result = [ordered]@{
-  status = if ($needsExe -or $needsManager -or $needsRuntime -or $needsNodes) { "available" } else { "current" }
+  status = if ($needsExe -or $needsManager -or $needsRuntime -or $needsNodes -or $needsDeepLink) { "available" } else { "current" }
   action = $Action
   baseVersion = $baseVersion
   targetBaseVersion = $targetBaseVersion
@@ -141,7 +158,8 @@ $result = [ordered]@{
   needsManager = $needsManager
   needsRuntime = $needsRuntime
   needsNodes = $needsNodes
-  message = if ($needsExe -or $needsManager -or $needsRuntime -or $needsNodes) { "GitHub 有相容更新：$tag" } else { "已是最新版本：$tag，不需下載。" }
+  needsDeepLink = $needsDeepLink
+  message = if ($needsExe -or $needsManager -or $needsRuntime -or $needsNodes -or $needsDeepLink) { "GitHub 有相容更新：$tag" } else { "已是最新版本：$tag，不需下載。" }
 }
 if ($Action -eq "Check" -or $result.status -eq "current") {
   if ($ResultFile) { $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ResultFile -Encoding UTF8 }
@@ -222,7 +240,7 @@ try {
 } finally { $archive.Dispose() }
 Expand-Archive -LiteralPath $cacheFile -DestinationPath $unpacked
 $manifest = $null
-if ($needsExe -or $needsRuntime -or $needsNodes) {
+if ($needsExe -or $needsRuntime -or $needsNodes -or $needsDeepLink) {
   $manifestPath = Join-Path $unpacked "manifest.json"
   $payload = Join-Path $unpacked "payload\comfyui-desktop.exe"
   if (-not (Test-Path -LiteralPath $manifestPath) -or -not (Test-Path -LiteralPath $payload)) {
@@ -247,8 +265,8 @@ if ($updateInfo) {
     }
   }
 }
-if ($needsExe -or $needsRuntime -or $needsNodes) {
-  # Use the verified installer from this release: an older manager may not know about portable runtime files.
+if ($needsExe -or $needsRuntime -or $needsNodes -or $needsDeepLink) {
+  # Use the verified installer from this release: an older manager may not know about portable runtime or deep-link setup.
   $installer = Join-Path $unpacked "Install-MooshieUIplus.ps1"
   & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $installer -AppExe $appExe -PackageRoot $unpacked
   if ($LASTEXITCODE -ne 0) { throw "預編譯 EXE 安裝失敗。"}
