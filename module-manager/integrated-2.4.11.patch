@@ -1,3 +1,336 @@
+diff --git a/scripts/tests/keyedRequestQueue.test.ts b/scripts/tests/keyedRequestQueue.test.ts
+new file mode 100644
+index 0000000..e164a89
+--- /dev/null
++++ b/scripts/tests/keyedRequestQueue.test.ts
+@@ -0,0 +1,104 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { setImmediate as nextTurn } from "node:timers/promises";
++import { createKeyedRequestQueue } from "../../src/lib/utils/keyedRequestQueue.js";
++
++function deferred() {
++  let resolve!: () => void;
++  const promise = new Promise<void>((done) => { resolve = done; });
++  return { promise, resolve };
++}
++
++test("visible requests are bounded, deduplicated, prioritized and pruned", async () => {
++  const needed = new Set(["a", "b", "c", "selected"]);
++  const gates = new Map<string, ReturnType<typeof deferred>>();
++  const started: string[] = [];
++  let concurrent = 0;
++  let peak = 0;
++  const queue = createKeyedRequestQueue({
++    concurrency: 2,
++    isNeeded: (key) => needed.has(key),
++    run: async (key) => {
++      started.push(key);
++      concurrent += 1;
++      peak = Math.max(peak, concurrent);
++      const gate = deferred();
++      gates.set(key, gate);
++      await gate.promise;
++      concurrent -= 1;
++    },
++  });
++  queue.enqueue("a");
++  queue.enqueue("b");
++  queue.enqueue("c");
++  queue.enqueue("c");
++  queue.enqueue("selected", true);
++  await nextTurn();
++  assert.deepEqual(started, ["a", "b"]);
++  gates.get("a")!.resolve();
++  await nextTurn();
++  assert.deepEqual(started, ["a", "b", "selected"]);
++  needed.delete("c");
++  queue.prune();
++  gates.get("b")!.resolve();
++  gates.get("selected")!.resolve();
++  await nextTurn();
++  assert.equal(peak, 2);
++  assert.deepEqual(started, ["a", "b", "selected"]);
++  queue.stop();
++});
++
++test("cover invalidation ignores stale results and waits before refetching the same key", async () => {
++  const gates: ReturnType<typeof deferred>[] = [];
++  const applied: number[] = [];
++  const queue = createKeyedRequestQueue({
++    concurrency: 4,
++    isNeeded: () => true,
++    run: async (_key, isCurrent) => {
++      const index = gates.length;
++      const gate = deferred();
++      gates.push(gate);
++      await gate.promise;
++      if (isCurrent()) applied.push(index);
++    },
++  });
++  queue.enqueue("cover");
++  await nextTurn();
++  queue.enqueue("cover");
++  queue.retry("cover", true);
++  await nextTurn();
++  assert.equal(gates.length, 1, "the invalidated request still owns the in-flight API key");
++  gates[0].resolve();
++  await nextTurn();
++  assert.equal(gates.length, 2);
++  assert.deepEqual(applied, []);
++  gates[1].resolve();
++  await nextTurn();
++  assert.deepEqual(applied, [1]);
++  queue.stop();
++});
++
++test("unmount drops pending work and prevents active results from updating the view", async () => {
++  const gate = deferred();
++  const started: string[] = [];
++  const applied: string[] = [];
++  const queue = createKeyedRequestQueue({
++    concurrency: 1,
++    isNeeded: () => true,
++    run: async (key, isCurrent) => {
++      started.push(key);
++      await gate.promise;
++      if (isCurrent()) applied.push(key);
++    },
++  });
++  queue.enqueue("visible");
++  queue.enqueue("waiting");
++  await nextTurn();
++  queue.stop();
++  gate.resolve();
++  await nextTurn();
++  queue.enqueue("after-unmount");
++  await nextTurn();
++  assert.deepEqual(started, ["visible"]);
++  assert.deepEqual(applied, []);
++});
+diff --git a/scripts/tests/promptWorkflow.test.ts b/scripts/tests/promptWorkflow.test.ts
+new file mode 100644
+index 0000000..e0fb64f
+--- /dev/null
++++ b/scripts/tests/promptWorkflow.test.ts
+@@ -0,0 +1,64 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  canUndoPrompt, composePrompt, readPromptHistory, readPromptUndo, rememberPrompt,
++  PROMPT_HISTORY_LIMIT, type PromptHistoryEntry,
++} from "../../src/lib/addons/prompt-generator/promptWorkflow.ts";
++
++// Controlled fixtures exercise UI data handling; these are not model-generated results.
++function entry(id: string, prompt = "test prompt"): PromptHistoryEntry {
++  return {
++    id, createdAt: 1_790_000_000_000, mode: "anima", request: "測試需求", manualTags: ["@unajyu"],
++    result: { prompt, rows: [{ en: prompt, zh: "測試對照" }], tags: [], model: "test-model" },
++  };
++}
++
++test("append keeps existing formatting and special trigger syntax, and a second click is a no-op", () => {
++  const before = "sandrone \\(genshin impact\\),\n@[unajyu_(style)], (smile:1.1)";
++  const generated = "A character sitting beside a window.";
++  const appended = composePrompt(before, generated, "append");
++  assert.equal(appended, before + "\n" + generated);
++  assert.equal(composePrompt(appended, generated, "append"), appended);
++  assert.equal(composePrompt("  \n", generated, "append"), generated);
++  assert.equal(composePrompt(before, "", "replace"), before);
++});
++
++test("replace only returns the requested prompt; undo requires the original tab, mode and unchanged text", () => {
++  const before = "original prompt";
++  const after = composePrompt(before, "new prompt", "replace");
++  const undo = { tabId: "tab-a", mode: "txt2img", before, after };
++  assert.equal(after, "new prompt");
++  assert.ok(canUndoPrompt(undo, { tabId: "tab-a", mode: "txt2img" }, after));
++  assert.ok(!canUndoPrompt(undo, { tabId: "tab-b", mode: "txt2img" }, after));
++  assert.ok(!canUndoPrompt(undo, { tabId: "tab-a", mode: "img2img" }, after));
++  assert.ok(!canUndoPrompt(undo, { tabId: "tab-a", mode: "txt2img" }, "manual edit"));
++  assert.equal(readPromptUndo({ before, after }), null);
++  assert.deepEqual(readPromptUndo(undo), undo);
++});
++
++test("history round-trips bilingual results, selected tags, model and original request", () => {
++  const saved = entry("saved", "@[unajyu_(style)], one person");
++  saved.result.warnings = "測試提示";
++  const restored = readPromptHistory(JSON.parse(JSON.stringify([saved])));
++  assert.deepEqual(restored, [saved]);
++});
++
++test("invalid persisted entries do not discard valid results or duplicate IDs", () => {
++  const valid = entry("valid");
++  const restored = readPromptHistory([null, {}, { ...valid, id: "bad", result: {} }, valid, valid]);
++  assert.deepEqual(restored, [valid]);
++  assert.deepEqual(readPromptHistory("not an array"), []);
++});
++
++test("history is bounded and repeated results refresh recency while keeping distinct models", () => {
++  const items = Array.from({ length: PROMPT_HISTORY_LIMIT }, (_, i) => entry(String(i), "prompt " + i));
++  const added = rememberPrompt(items, entry("new", "new prompt"));
++  assert.equal(added.length, PROMPT_HISTORY_LIMIT);
++  assert.equal(added[0].id, "new");
++  assert.ok(!added.some((item) => item.id === String(PROMPT_HISTORY_LIMIT - 1)));
++  const refreshed = rememberPrompt([entry("old")], entry("new"));
++  assert.deepEqual(refreshed.map((item) => item.id), ["new"]);
++  const differentModel = entry("other");
++  differentModel.result.model = "other-model";
++  assert.equal(rememberPrompt(refreshed, differentModel).length, 2);
++});
+diff --git a/src-tauri/src/commands/api.rs b/src-tauri/src/commands/api.rs
+index d70b03d..5190d72 100644
+--- a/src-tauri/src/commands/api.rs
++++ b/src-tauri/src/commands/api.rs
+@@ -8105,6 +8105,127 @@ pub struct LoraCivitaiImage {
+     pub nsfw: Option<String>,
+ }
+ 
++/// Read the gallery's local preview without hashing weights or contacting CivitAI.
++/// Both desktop and browser IPC use this path before requesting full metadata.
++pub(crate) fn read_local_lora_civitai_info(
++    filename: &str,
++    path: &std::path::Path,
++) -> LoraCivitaiInfo {
++    let modelspec = if path
++        .extension()
++        .and_then(|ext| ext.to_str())
++        .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
++    {
++        read_safetensors_modelspec(path).ok().flatten()
++    } else {
++        None
++    };
++
++    LoraCivitaiInfo {
++        filename: filename.to_string(),
++        hash: None,
++        family: None,
++        thumbnail_url: read_model_sidecar_thumbnail(path),
++        civitai_name: None,
++        civitai_description: None,
++        civitai_model_id: None,
++        civitai_nsfw: None,
++        civitai_version_id: None,
++        civitai_base_model: None,
++        civitai_images: Vec::new(),
++        civitai_trigger_words: Vec::new(),
++        civitai_download_count: None,
++        civitai_thumbs_up_count: None,
++        civitai_creator: None,
++        modelspec_title: modelspec.as_ref().and_then(|m| m.get("title").cloned()),
++        modelspec_author: modelspec.as_ref().and_then(|m| m.get("author").cloned()),
++        modelspec_architecture: modelspec
++            .as_ref()
++            .and_then(|m| m.get("architecture").cloned()),
++        modelspec_trigger_phrase: modelspec
++            .as_ref()
++            .and_then(|m| m.get("trigger_phrase").cloned()),
++        modelspec_description: modelspec
++            .as_ref()
++            .and_then(|m| m.get("description").cloned()),
++        modelspec_tags: modelspec.as_ref().and_then(|m| m.get("tags").cloned()),
++    }
++}
++
++#[cfg(test)]
++mod local_lora_metadata_tests {
++    use super::*;
++
++    struct FixtureDir(std::path::PathBuf);
++
++    impl FixtureDir {
++        fn new() -> Self {
++            let unique = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_nanos();
++            let path = std::env::temp_dir().join(format!(
++                "mooshie-local-lora-{}-{}",
++                std::process::id(),
++                unique
++            ));
++            std::fs::create_dir_all(&path).unwrap();
++            Self(path)
++        }
++    }
++
++    impl Drop for FixtureDir {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++
++    #[test]
++    fn local_preview_returns_header_and_cover_without_remote_fields() {
++        let fixture = FixtureDir::new();
++        let path = fixture.0.join("local.SAFETENSORS");
++        let header = serde_json::to_vec(&serde_json::json!({
++            "__metadata__": {
++                "modelspec.title": "Local title",
++                "modelspec.trigger_phrase": "local_trigger",
++                "modelspec.tags": "style"
++            }
++        }))
++        .unwrap();
++        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
++        bytes.extend_from_slice(&header);
++        std::fs::write(&path, bytes).unwrap();
++        std::fs::write(fixture.0.join("local.png"), b"preview bytes").unwrap();
++
++        let info = read_local_lora_civitai_info("folder/local.SAFETENSORS", &path);
++        assert_eq!(info.filename, "folder/local.SAFETENSORS");
++        assert_eq!(info.modelspec_title.as_deref(), Some("Local title"));
++        assert_eq!(
++            info.modelspec_trigger_phrase.as_deref(),
++            Some("local_trigger")
++        );
++        assert_eq!(info.modelspec_tags.as_deref(), Some("style"));
++        assert!(info.thumbnail_url.unwrap().starts_with("data:image/png;base64,"));
++        assert!(info.hash.is_none());
++        assert!(info.civitai_version_id.is_none());
++        assert!(info.civitai_images.is_empty());
++        assert!(info.civitai_trigger_words.is_empty());
++    }
++
++    #[test]
++    fn unreadable_metadata_still_returns_the_local_cover() {
++        let fixture = FixtureDir::new();
++        let path = fixture.0.join("incomplete.safetensors");
++        std::fs::write(&path, b"bad").unwrap();
++        std::fs::write(fixture.0.join("incomplete.jpg"), b"preview bytes").unwrap();
++
++        let info = read_local_lora_civitai_info("incomplete.safetensors", &path);
++        assert!(info.modelspec_title.is_none());
++        assert!(info.thumbnail_url.unwrap().starts_with("data:image/jpeg;base64,"));
++        assert!(info.hash.is_none());
++    }
++}
++
+ /// Combined checkpoint information from ModelSpec + local sidecar thumbnail + CivitAI hash lookup.
+ #[derive(Debug, Serialize)]
+ pub struct CheckpointCivitaiInfo {
+@@ -8388,6 +8509,7 @@ mod generation_lora_validation_tests {
+ pub async fn get_lora_civitai_info(
+     state: State<'_, Arc<AppState>>,
+     filename: String,
++    local_only: Option<bool>,
+ ) -> Result<LoraCivitaiInfo, AppError> {
+     let (comfyui_path, extra_model_paths, civitai_api_key) = {
+         let config = state.config.read().await;
+@@ -8419,6 +8541,12 @@ pub async fn get_lora_civitai_info(
+ 
+     log::debug!("Resolved LoRA '{}' → {:?}", filename, path);
+ 
++    if local_only.unwrap_or(false) {
++        return tokio::task::spawn_blocking(move || read_local_lora_civitai_info(&filename, &path))
++            .await
++            .map_err(|e| AppError::Other(format!("LoRA preview task failed: {}", e)));
++    }
++
+     let sidecar_thumbnail = read_model_sidecar_thumbnail(&path);
+     let resolved_modelspec = read_modelspec_internal(state.inner(), "loras", &filename).await?;
+ 
 diff --git a/src-tauri/src/commands/lora_info.rs b/src-tauri/src/commands/lora_info.rs
 new file mode 100644
 index 0000000..4240a6d
@@ -508,7 +841,7 @@ index 425561e..e3a8cb4 100644
  
      Value::Object(workflow)
 diff --git a/src-tauri/src/webserver.rs b/src-tauri/src/webserver.rs
-index 10f7664..94873b5 100644
+index 10f7664..655df67 100644
 --- a/src-tauri/src/webserver.rs
 +++ b/src-tauri/src/webserver.rs
 @@ -629,6 +629,7 @@ const MODERATOR_COMMANDS: &[&str] = &[
@@ -548,6 +881,27 @@ index 10f7664..94873b5 100644
          "save_model_sidecar_thumbnail" => {
              let category = args["category"]
                  .as_str()
+@@ -5351,6 +5374,20 @@ async fn dispatch_command(
+             )
+             .ok_or_else(|| format!("Model file not found: {}", filename))?;
+ 
++            let local_only = args
++                .get("localOnly")
++                .or_else(|| args.get("local_only"))
++                .and_then(|value| value.as_bool())
++                .unwrap_or(false);
++            if category == "loras" && local_only {
++                let info = tokio::task::spawn_blocking(move || {
++                    crate::commands::api::read_local_lora_civitai_info(&filename, &path)
++                })
++                .await
++                .map_err(|e| e.to_string())?;
++                return serde_json::to_value(info).map_err(|e| e.to_string());
++            }
++
+             // Read modelspec (safetensors only)
+             let modelspec = if filename.ends_with(".safetensors") {
+                 let p = path.clone();
 diff --git a/src/App.svelte b/src/App.svelte
 index dd97599..01f945c 100644
 --- a/src/App.svelte
@@ -1345,31 +1699,34 @@ index 0000000..608e7a1
 +}
 diff --git a/src/lib/addons/lora-browser/version.json b/src/lib/addons/lora-browser/version.json
 new file mode 100644
-index 0000000..51fee13
+index 0000000..eae91b5
 --- /dev/null
 +++ b/src/lib/addons/lora-browser/version.json
 @@ -0,0 +1,6 @@
 +{
 +  "id": "lora-browser",
 +  "name": "LoRA 瀏覽與管理",
-+  "version": "1.5.0",
-+  "description": "先讀取模型屬性，再以多重類型、服裝與作品資料夾篩選；主目錄虛擬分類及手動即時覆寫。"
++  "version": "1.5.1",
++  "description": "保留多重類型、作品資料夾與手動分類；2.4.11 新增本地封面優先、可見項分批載入、請求去重與圖片失敗重試。"
 +}
 diff --git a/src/lib/addons/prompt-generator/PromptGeneratorPage.svelte b/src/lib/addons/prompt-generator/PromptGeneratorPage.svelte
 new file mode 100644
-index 0000000..4efd9d3
+index 0000000..3774f9a
 --- /dev/null
 +++ b/src/lib/addons/prompt-generator/PromptGeneratorPage.svelte
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,426 @@
 +<script lang="ts">
 +  import { onMount } from "svelte";
 +  import { ipcInvoke, isTauri } from "../../utils/ipc.js";
++  import { generation } from "../../stores/generation.svelte.js";
++  import { generationTabs } from "../../stores/generationTabs.svelte.js";
++  import {
++    canUndoPrompt, composePrompt, readPromptHistory, readPromptResult, readPromptUndo, rememberPrompt,
++    PROMPT_HISTORY_LIMIT, type PromptHistoryEntry, type PromptResult, type PromptTag as TagHit, type PromptUndo,
++  } from "./promptWorkflow.js";
 +
 +  type Agent = { name: string; path: string };
 +  type OllamaModel = { name: string; size: number };
-+  type TagHit = { tag: string; chinese: string; category: number; match: string; score: number };
-+  type PromptRow = { en: string; zh: string };
-+  type PromptResult = { prompt: string; rows: PromptRow[]; tags: TagHit[]; warnings?: string; model: string };
 +  type Card = "generator" | "notes" | "translator";
 +  const KEY = "mooshieui.plus.promptGenerator.v1";
 +  const modes = [
@@ -1392,7 +1749,15 @@ index 0000000..4efd9d3
 +  let ollamaNotice = $state("");
 +  let mode = $state("anima");
 +  let request = $state("");
-+  let result = $state<PromptResult | null>(null);
++  let history = $state<PromptHistoryEntry[]>([]);
++  let activeResultId = $state("");
++  let result = $derived(history.find((entry) => entry.id === activeResultId)?.result ?? null);
++  let hydrated = $state(false);
++  let storageNotice = $state("");
++  let lastApplied = $state<PromptUndo | null>(null);
++  let applyTarget = $derived({ tabId: generationTabs.activeId, mode: generation.mode });
++  let canApply = $derived(generation.mode !== "video" && !generationTabs.activeTab.page);
++  let undoAvailable = $derived(canUndoPrompt(lastApplied, applyTarget, generation.positivePrompt));
 +  let generating = $state(false);
 +  let loading = $state(false);
 +  let status = $state("");
@@ -1428,14 +1793,29 @@ index 0000000..4efd9d3
 +      if (typeof x.request === "string") request = x.request;
 +      if (typeof x.agent === "string") agentPath = x.agent;
 +      if (typeof x.model === "string") model = x.model;
-+    } catch {}
++      if (Array.isArray(x.manualTags)) manualTags = x.manualTags.filter((tag: unknown): tag is string => typeof tag === "string");
++      history = readPromptHistory(x.history);
++      activeResultId = history.some((entry) => entry.id === x.activeResultId) ? x.activeResultId : history[0]?.id ?? "";
++      lastApplied = readPromptUndo(x.lastApplied);
++    } catch (e) {
++      error = "無法讀取先前的提示詞紀錄：" + String(e);
++    }
++    hydrated = true;
 +    void refreshInputs();
 +    return () => { if (tagDebounce) clearTimeout(tagDebounce); };
 +  });
 +  $effect(() => {
++    if (!hydrated) return;
 +    try {
-+      localStorage.setItem(KEY,JSON.stringify({order:cardOrder,note:scratchpad,sidebar:sidebarOpen,mode,request,agent:agentPath,model}));
-+    } catch {}
++      localStorage.setItem(KEY, JSON.stringify({
++        version: 2, order: cardOrder, note: scratchpad, sidebar: sidebarOpen,
++        mode, request, agent: agentPath, model, manualTags, history, activeResultId, lastApplied,
++      }));
++      storageNotice = "";
++    } catch (e) {
++      storageNotice = "無法保存提示詞紀錄；目前結果仍保留於本次頁面。可刪除不需要的紀錄後再試。";
++      console.warn("Prompt Generator history could not be saved", e);
++    }
 +  });
 +  async function refreshInputs() {
 +    loading = true; error = ""; ollamaNotice = ""; probeStatus = "";
@@ -1467,13 +1847,55 @@ index 0000000..4efd9d3
 +  }
 +  async function generate() {
 +    if (!request.trim() || !model || !agentPath || generating) return;
-+    generating=true; error=""; status="正在透過現有 prompt_generator 執行 Ollama 與 TAG 查詢…";
++    const input = { agentPath, model, mode, request, manualTags: [...manualTags] };
++    generating=true; error=""; status="正在產生提示詞與中文對照…";
 +    try {
-+      result = await call<PromptResult>("generate",{agentPath,model,mode,request,manualTags});
-+      if (!result?.prompt || !Array.isArray(result.rows)) throw new Error("沒有得到有效提示詞或中文對照");
-+      status="已生成第一版提示詞，可複製後繼續修改。";
++      const generated = readPromptResult(await call<PromptResult>("generate", input));
++      if (!generated) throw new Error("沒有得到有效提示詞或中文對照");
++      const entry: PromptHistoryEntry = {
++        id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
++        createdAt: Date.now(), mode: input.mode, request: input.request,
++        manualTags: input.manualTags, result: generated,
++      };
++      history = rememberPrompt(history, entry);
++      activeResultId = entry.id;
++      status="已產生提示詞，可直接套用到目前生圖工作分頁。";
 +    } catch(e) { error=String(e);status=""; }
 +    finally { generating=false; }
++  }
++  function applyResult(action: "replace" | "append") {
++    if (!result || !canApply) return;
++    const before = generation.positivePrompt;
++    const after = composePrompt(before, result.prompt, action);
++    if (after === before) { status = "目前提示詞已包含這次套用內容。"; return; }
++    lastApplied = { ...applyTarget, before, after };
++    generation.positivePrompt = after;
++    void generation.saveSettings();
++    error = "";
++    status = action === "replace" ? "已替換目前工作分頁的主要正面提示詞。" : "已追加至目前工作分頁的主要正面提示詞。";
++  }
++  function undoApply() {
++    if (!lastApplied || !canUndoPrompt(lastApplied, applyTarget, generation.positivePrompt)) return;
++    generation.positivePrompt = lastApplied.before;
++    lastApplied = null;
++    void generation.saveSettings();
++    status = "已還原上次套用前的正面提示詞。";
++  }
++  function restoreHistory(entry: PromptHistoryEntry) {
++    request = entry.request;
++    if (modes.some((item) => item.value === entry.mode)) mode = entry.mode;
++    if (entry.result.model) selectModel(entry.result.model);
++    manualTags = [...entry.manualTags];
++    activeResultId = entry.id;
++    error = "";
++    status = "已載入這筆結果，選擇替換或追加即可套用到生圖。";
++  }
++  function removeHistory(id: string) {
++    history = history.filter((entry) => entry.id !== id);
++    if (activeResultId === id) activeResultId = history[0]?.id ?? "";
++  }
++  function historyTime(createdAt: number) {
++    return new Date(createdAt).toLocaleString("zh-TW", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 +  }
 +  async function searchTags() {
 +    const q=tagQuery.trim(), seq=++lastSearch;
@@ -1597,6 +2019,22 @@ index 0000000..4efd9d3
 +            <div class="mt-3 space-y-2">
 +              <div class="flex items-center justify-between text-xs"><strong>Positive Prompt</strong><button type="button" class="text-indigo-300 hover:underline" onclick={()=>void copy(result!.prompt)}>複製英文</button></div>
 +              <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-neutral-800 bg-neutral-950 p-2 text-xs text-neutral-200">{result.prompt}</pre>
++              <div class="flex flex-wrap items-center gap-2">
++                <button type="button" disabled={!canApply} onclick={() => applyResult("replace")}
++                  class="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40">替換生圖提示詞</button>
++                <button type="button" disabled={!canApply} onclick={() => applyResult("append")}
++                  class="rounded border border-indigo-500 px-3 py-1.5 text-xs text-indigo-200 hover:bg-indigo-900/30 disabled:opacity-40">追加到生圖提示詞</button>
++                <button type="button" disabled={!undoAvailable} onclick={undoApply}
++                  class="rounded border border-neutral-600 px-3 py-1.5 text-xs text-neutral-300 hover:border-neutral-400 disabled:opacity-40">還原上次套用</button>
++              </div>
++              <p class="text-[11px] text-neutral-400">
++                {canApply ? `套用至工作分頁 ${generationTabs.activeIndex + 1} 的主要正面提示詞。` : "請先切換到圖片生圖工作分頁，再套用提示詞。"}
++              </p>
++              {#if lastApplied && !undoAvailable}
++                <p class="text-[11px] text-amber-300">
++                  {lastApplied.tabId !== applyTarget.tabId ? "回到上次套用的工作分頁即可還原。" : "提示詞或生圖模式已有後續變更，已保留目前內容並停用直接還原。"}
++                </p>
++              {/if}
 +              <strong class="block text-xs">中文對照</strong>
 +              <div class="max-h-56 overflow-auto rounded border border-neutral-800 text-[11px]">
 +                <table class="w-full table-fixed border-collapse"><thead class="bg-neutral-800 text-neutral-300"><tr><th class="w-1/2 p-1 text-left">英文原文</th><th class="p-1 text-left">繁體中文</th></tr></thead>
@@ -1606,6 +2044,26 @@ index 0000000..4efd9d3
 +              {#if result.warnings}<p class="text-[11px] text-amber-300">{result.warnings}</p>{/if}
 +            </div>
 +          {/if}
++          <details class="mt-3 rounded border border-neutral-700 bg-neutral-950/50">
++            <summary class="cursor-pointer px-3 py-2 text-xs text-neutral-300">近期提示詞（{history.length}／{PROMPT_HISTORY_LIMIT}）</summary>
++            <div class="max-h-64 space-y-1 overflow-y-auto px-2 pb-2">
++              {#if !history.length}
++                <p class="p-2 text-[11px] text-neutral-500">成功生成後會自動保存中文需求、英文結果、中文對照與選用 TAG。</p>
++              {/if}
++              {#each history as entry (entry.id)}
++                <div class="flex items-center gap-2 rounded border p-2 {entry.id === activeResultId ? 'border-indigo-500/60 bg-indigo-950/30' : 'border-neutral-800'}">
++                  <button type="button" disabled={generating} onclick={() => restoreHistory(entry)}
++                    aria-current={entry.id === activeResultId ? "true" : undefined}
++                    class="min-w-0 flex-1 text-left disabled:opacity-40">
++                    <span class="block truncate text-xs text-neutral-200">{entry.request || entry.result.prompt}</span>
++                    <span class="mt-1 block truncate text-[10px] text-neutral-500">{historyTime(entry.createdAt)} · {modes.find((item) => item.value === entry.mode)?.label ?? entry.mode} · {entry.result.model}</span>
++                  </button>
++                  <button type="button" aria-label={"刪除紀錄：" + entry.request} onclick={() => removeHistory(entry.id)}
++                    class="shrink-0 rounded px-2 py-1 text-[11px] text-neutral-400 hover:bg-red-950/40 hover:text-red-300">刪除</button>
++                </div>
++              {/each}
++            </div>
++          </details>
 +        {:else if card==="notes"}
 +          <textarea bind:value={scratchpad} rows="5" spellcheck="false" placeholder="筆記、TAG 暫存及提示詞草稿…（自動儲存，與原本筆記獨立）" class="w-full resize-y rounded border border-neutral-700 bg-neutral-950 p-2 text-xs text-neutral-100"></textarea>
 +          <div class="text-right"><button type="button" class="text-[11px] text-indigo-300" onclick={()=>void copy(scratchpad)}>複製筆記</button></div>
@@ -1642,6 +2100,7 @@ index 0000000..4efd9d3
 +    {/each}
 +    </div>
 +    {#if status}<p role="status" class="rounded bg-emerald-900/20 px-2 py-1 text-[11px] text-emerald-300">{status}</p>{/if}
++    {#if storageNotice}<p role="alert" class="rounded bg-amber-900/20 px-2 py-1 text-[11px] text-amber-300">{storageNotice}</p>{/if}
 +    {#if error}<p role="alert" class="rounded bg-red-900/30 px-2 py-1 text-[11px] text-red-300">{error}</p>{/if}
 +  </main>
 +
@@ -1682,17 +2141,110 @@ index 0000000..4efd9d3
 +    <button type="button" onclick={()=>sidebarOpen=true} class="shrink-0 self-start rounded-l border border-r-0 border-neutral-600 bg-[#10222d] px-1.5 py-3 text-[11px] text-neutral-200" title="展開 TAG Library">TAG ▸</button>
 +  {/if}
 +</div>
+diff --git a/src/lib/addons/prompt-generator/promptWorkflow.ts b/src/lib/addons/prompt-generator/promptWorkflow.ts
+new file mode 100644
+index 0000000..441a7f5
+--- /dev/null
++++ b/src/lib/addons/prompt-generator/promptWorkflow.ts
+@@ -0,0 +1,87 @@
++export type PromptTag = { tag: string; chinese: string; category: number; match: string; score: number };
++export type PromptRow = { en: string; zh: string };
++export type PromptResult = { prompt: string; rows: PromptRow[]; tags: PromptTag[]; warnings?: string; model: string };
++export type PromptHistoryEntry = {
++  id: string;
++  createdAt: number;
++  mode: string;
++  request: string;
++  manualTags: string[];
++  result: PromptResult;
++};
++export type PromptTarget = { tabId: string; mode: string };
++export type PromptUndo = PromptTarget & { before: string; after: string };
++export const PROMPT_HISTORY_LIMIT = 20;
++
++function record(value: unknown): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null;
++}
++
++export function readPromptResult(value: unknown): PromptResult | null {
++  if (!record(value) || typeof value.prompt !== "string" || !value.prompt.trim() || !Array.isArray(value.rows)) return null;
++  const rows = value.rows.filter((row): row is PromptRow =>
++    record(row) && typeof row.en === "string" && typeof row.zh === "string");
++  const tags = Array.isArray(value.tags) ? value.tags.filter((tag): tag is PromptTag =>
++    record(tag) && typeof tag.tag === "string" && typeof tag.chinese === "string" &&
++    typeof tag.category === "number" && typeof tag.match === "string" && typeof tag.score === "number") : [];
++  return {
++    prompt: value.prompt,
++    rows,
++    tags,
++    model: typeof value.model === "string" ? value.model : "",
++    ...(typeof value.warnings === "string" ? { warnings: value.warnings } : {}),
++  };
++}
++
++export function readPromptHistory(value: unknown): PromptHistoryEntry[] {
++  if (!Array.isArray(value)) return [];
++  const entries: PromptHistoryEntry[] = [];
++  const ids = new Set<string>();
++  for (const item of value) {
++    if (!record(item) || typeof item.id !== "string" || !item.id || ids.has(item.id) ||
++        typeof item.createdAt !== "number" || !Number.isFinite(item.createdAt) ||
++        typeof item.mode !== "string" || typeof item.request !== "string") continue;
++    const result = readPromptResult(item.result);
++    if (!result) continue;
++    entries.push({
++      id: item.id,
++      createdAt: item.createdAt,
++      mode: item.mode,
++      request: item.request,
++      manualTags: Array.isArray(item.manualTags)
++        ? item.manualTags.filter((tag): tag is string => typeof tag === "string") : [],
++      result,
++    });
++    ids.add(item.id);
++    if (entries.length === PROMPT_HISTORY_LIMIT) break;
++  }
++  return entries;
++}
++
++export function rememberPrompt(history: PromptHistoryEntry[], entry: PromptHistoryEntry): PromptHistoryEntry[] {
++  return [entry, ...history.filter((item) =>
++    item.id !== entry.id &&
++    !(item.mode === entry.mode && item.request === entry.request &&
++      item.result.prompt === entry.result.prompt && item.result.model === entry.result.model &&
++      JSON.stringify(item.manualTags) === JSON.stringify(entry.manualTags))
++  )].slice(0, PROMPT_HISTORY_LIMIT);
++}
++
++export function composePrompt(before: string, generated: string, action: "replace" | "append"): string {
++  const incoming = generated.trim();
++  if (!incoming) return before;
++  if (action === "replace" || !before.trim()) return incoming;
++  // Avoid a duplicate tail on a rapid second click, without rewriting tags or weights.
++  if (before.trim() === incoming || before.trimEnd().endsWith("\n" + incoming)) return before;
++  return before + (before.endsWith("\n") ? "" : "\n") + incoming;
++}
++
++export function readPromptUndo(value: unknown): PromptUndo | null {
++  if (!record(value) || typeof value.tabId !== "string" || typeof value.mode !== "string" ||
++      typeof value.before !== "string" || typeof value.after !== "string") return null;
++  return { tabId: value.tabId, mode: value.mode, before: value.before, after: value.after };
++}
++
++export function canUndoPrompt(undo: PromptUndo | null, target: PromptTarget, current: string): boolean {
++  return undo !== null && undo.tabId === target.tabId && undo.mode === target.mode && current === undo.after;
++}
 diff --git a/src/lib/addons/prompt-generator/version.json b/src/lib/addons/prompt-generator/version.json
 new file mode 100644
-index 0000000..90ba8e7
+index 0000000..30ff2bf
 --- /dev/null
 +++ b/src/lib/addons/prompt-generator/version.json
 @@ -0,0 +1,6 @@
 +{
 +  "id": "prompt-generator",
 +  "name": "Prompt Generator",
-+  "version": "1.1.2",
-+  "description": "Prompt Generator 內建可攜服務，翻譯與提示詞共用 Ollama 模型選擇並雙向同步；支援自訂模型及呼叫測試。需另裝 Ollama。"
++  "version": "1.2.0",
++  "description": "支援提示詞替換／追加、條件式還原、最近 20 筆結果與已選 TAG 保存；翻譯與提示詞共用 Ollama 模型、自訂名稱及呼叫測試。內建可攜服務，需另裝 Ollama。"
 +}
 diff --git a/src/lib/addons/tag-zh-tw/tagTranslations.ts b/src/lib/addons/tag-zh-tw/tagTranslations.ts
 new file mode 100644
@@ -1943,10 +2495,10 @@ index 26ec8b8..4276cba 100644
      const el = controlnetDropZone;
 diff --git a/src/lib/components/generation/CreativeComicEditor.svelte b/src/lib/components/generation/CreativeComicEditor.svelte
 new file mode 100644
-index 0000000..8343d52
+index 0000000..e277a1a
 --- /dev/null
 +++ b/src/lib/components/generation/CreativeComicEditor.svelte
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,483 @@
 +<script lang="ts">
 +  import { onMount, onDestroy } from "svelte";
 +  import Konva from "konva";
@@ -2024,9 +2576,15 @@ index 0000000..8343d52
 +  }
 +  function changeLayout(value: Layout) {
 +    if (layout === value) return;
-+    if (bubbles.length && !window.confirm("變更版型會清空目前的對話框，圖片會依原順序保留。確定變更？")) return;
++    const count = sizes[value].cols * sizes[value].rows;
++    const discarded = panels.slice(count).filter(panel => !!panel.src).length;
++    const losses = [
++      discarded ? `移除超出新格數的 ${discarded} 張圖片` : "",
++      bubbles.length ? `清空 ${bubbles.length} 個對話框` : "",
++    ].filter(Boolean);
++    if (losses.length && !window.confirm(`變更版型將${losses.join("，")}。其他圖片依原順序保留。確定變更？`)) return;
 +    layout = value;
-+    panels = Array.from({ length: sizes[value].cols * sizes[value].rows }, (_, i) => panels[i] ?? emptyPanel());
++    panels = Array.from({ length: count }, (_, i) => panels[i] ?? emptyPanel());
 +    bubbles = [];
 +    bubbleId = null;
 +    panelIndex = Math.min(panelIndex, panels.length - 1);
@@ -2196,9 +2754,12 @@ index 0000000..8343d52
 +    if (d.panels.length !== sizes[d.layout].cols * sizes[d.layout].rows || d.bubbles.length > 300) throw new Error("草稿圖層數量不正確");
 +    for (const p of d.panels) {
 +      if (p.src !== null && (typeof p.src !== "string" || !/^data:image\/(png|jpeg|webp);base64,/.test(p.src))) throw new Error("草稿圖片格式不支援");
-+      if (![p.zoom, p.dx, p.dy].every(Number.isFinite)) throw new Error("草稿座標不正確");
++      if (![p.zoom, p.dx, p.dy].every(Number.isFinite) || p.zoom < 1 || p.zoom > 3) throw new Error("草稿圖片縮放或座標不正確");
 +    }
++    const ids = new Set<number>();
 +    for (const b of d.bubbles) {
++      if (!b || !Number.isSafeInteger(b.id) || b.id < 1 || ids.has(b.id)) throw new Error("草稿對話框識別碼不正確");
++      ids.add(b.id);
 +      if (!styles.some(s => s.id === b.style) || typeof b.text !== "string" || b.text.length > 5000 || ![b.x,b.y,b.w,b.h,b.fontSize,b.id].every(Number.isFinite) || b.w < 20 || b.h < 20 || !["left","right","none"].includes(b.tail)) throw new Error("草稿對話框格式不正確");
 +    }
 +    return d;
@@ -2352,7 +2913,7 @@ index 0000000..8343d52
 +  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[230px_minmax(0,1fr)_240px]">
 +    <aside class="space-y-4 rounded-xl border border-neutral-700 bg-neutral-900/70 p-3 text-xs">
 +      <div class="space-y-2"><label for="comic-layout" class="font-semibold">01　漫畫版型</label>
-+        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} disabled={loading} onchange={e => changeLayout(e.currentTarget.value as Layout)}>
++        <select id="comic-layout" class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={layout} disabled={loading} onchange={e => { changeLayout(e.currentTarget.value as Layout); e.currentTarget.value = layout; }}>
 +          {#each layouts as item}<option value={item.id}>{item.label}</option>{/each}
 +        </select>
 +      </div>
@@ -2423,7 +2984,7 @@ index 0000000..8343d52
 +</section>
 diff --git a/src/lib/components/generation/CreativePoseEditor.svelte b/src/lib/components/generation/CreativePoseEditor.svelte
 new file mode 100644
-index 0000000..860dcaf
+index 0000000..a383d8c
 --- /dev/null
 +++ b/src/lib/components/generation/CreativePoseEditor.svelte
 @@ -0,0 +1,288 @@
@@ -2551,7 +3112,7 @@ index 0000000..860dcaf
 +  }
 +
 +  async function detectPhoto() {
-+    if (!sourceUrl || busy || detecting) return;
++    if (!sourceUrl || !sourceSize || busy || detecting || applying) return;
 +    detecting = true;
 +    message = null;
 +    try {
@@ -2660,17 +3221,17 @@ index 0000000..860dcaf
 +  <div class="space-y-3">
 +    <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3">
 +      <h3 class="text-sm font-semibold">02　來源與匯入</h3>
-+      <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800" onclick={onPickImage}>從圖庫選照片</button>
++      <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800" disabled={busy || detecting || applying} onclick={onPickImage}>從圖庫選照片</button>
 +      <label class="block text-xs">本地參考照片
-+        <input class="mt-1 block w-full text-xs" type="file" accept="image/png,image/jpeg,image/webp"
++        <input class="mt-1 block w-full text-xs" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || detecting || applying}
 +          onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); event.currentTarget.value = ""; }} />
 +      </label>
 +      <label class="block text-xs">匯入 OpenPose 關節 JSON（COCO-18／BODY-25）
-+        <input class="mt-1 block w-full text-xs" type="file" accept=".json,application/json"
++        <input class="mt-1 block w-full text-xs" type="file" accept=".json,application/json" disabled={busy || detecting || applying}
 +          onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void importJson(file); event.currentTarget.value = ""; }} />
 +      </label>
 +      <button class="rounded border border-neutral-600 px-3 py-1.5 text-xs hover:bg-neutral-800 disabled:opacity-40"
-+        disabled={!sourceUrl || busy || detecting} onclick={detectPhoto}>
++        disabled={!sourceUrl || !sourceSize || busy || detecting || applying} onclick={detectPhoto}>
 +        {detecting ? "正在辨識人物關節…" : "從照片辨識可編輯骨架"}
 +      </button>
 +      <p class="text-xs text-neutral-400">從照片辨識會將關節對齊等比例顯示的參考圖，沒有拍到的身體部位可選擇補點並手動調整。辨識失敗不會覆蓋目前骨架。</p>
@@ -2704,23 +3265,23 @@ index 0000000..860dcaf
 +
 +    <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3">
 +      <h3 class="text-sm font-semibold">04　交接至原生生圖</h3>
-+      <p class="text-xs text-neutral-400">輸出黑底彩色骨架 PNG，帶入原生 ControlNet 自訂模式。沿用目前模型、提示詞及其他生成參數，確認後再按「生成」。</p>
++      <p class="text-xs text-neutral-400">輸出黑底彩色骨架 PNG，帶入新的生圖工作分頁及原生 ControlNet 自訂模式。原工作分頁保留，確認設定後再按「生成」。</p>
 +      {#if availability}
 +        <p class="text-xs {canApply ? 'text-neutral-400' : 'text-amber-300'}">{availability}</p>
 +      {/if}
 +      {#if message}<p role="status" class="text-xs text-amber-300">{message}</p>{/if}
 +      <button class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
 +        disabled={!canApply || busy || applying || detecting || !people.some(p => p.visible)}
-+        onclick={apply}>{busy || applying ? "準備中…" : "帶入原生 OpenPose ControlNet"}</button>
++        onclick={apply}>{busy || applying ? "準備中…" : "帶入新生圖分頁（OpenPose）"}</button>
 +    </section>
 +  </div>
 +</div>
 diff --git a/src/lib/components/generation/CreativeToolsPanel.svelte b/src/lib/components/generation/CreativeToolsPanel.svelte
 new file mode 100644
-index 0000000..7b664ec
+index 0000000..835d1e5
 --- /dev/null
 +++ b/src/lib/components/generation/CreativeToolsPanel.svelte
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,585 @@
 +<script lang="ts">
 +  import {
 +    calculateOutpaintGeometry,
@@ -2748,6 +3309,8 @@ index 0000000..7b664ec
 +    sourceUrl?: string | null;
 +    sourceSize?: { width: number; height: number } | null;
 +    sourceLoading?: boolean;
++    resultUrl?: string | null;
++    jobId?: string | null;
 +    busy?: boolean;
 +    error?: string | null;
 +    modelName?: string;
@@ -2775,7 +3338,7 @@ index 0000000..7b664ec
 +
 +  let {
 +    selected, hasImage, sourceUrl = null, sourceSize = null, sourceLoading = false,
-+    busy = false, error = null, modelName = "", localBackend = true, modelFamily = "",
++    resultUrl = null, jobId = null, busy = false, error = null, modelName = "", localBackend = true, modelFamily = "",
 +    referenceImages = { character: null, outfit: null, style: null },
 +    referenceUploading = null, referencePickTarget = "character",
 +    onReferencePick, onReferenceLocal, onReferenceCopy, onReferenceClear, onReferenceApply,
@@ -2984,7 +3547,7 @@ index 0000000..7b664ec
 +      <button
 +        aria-current={selected === tool.id ? "page" : undefined}
 +        class="shrink-0 rounded-lg px-3 py-2 text-xs transition-colors {selected === tool.id ? 'bg-indigo-600 font-semibold text-white' : 'bg-neutral-800 hover:bg-neutral-700'}"
-+        onclick={() => onSelect(tool.id)}
++        disabled={busy || referenceUploading !== null} onclick={() => onSelect(tool.id)}
 +      >{tool.title}</button>
 +    {/each}
 +  </nav>
@@ -3001,11 +3564,11 @@ index 0000000..7b664ec
 +        <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
 +          <h3 class="font-semibold">01　來源圖片</h3>
 +          <div class="flex flex-wrap items-center gap-3">
-+            <button class="rounded-lg border border-neutral-600 bg-neutral-800 px-3 py-2 text-xs hover:bg-neutral-700" onclick={onPickImage}>從圖庫選擇</button>
++            <button class="rounded-lg border border-neutral-600 bg-neutral-800 px-3 py-2 text-xs hover:bg-neutral-700 disabled:opacity-40" disabled={busy} onclick={onPickImage}>從圖庫選擇</button>
 +            <label class="text-xs text-neutral-300">
 +              本地上傳
 +              <input class="mt-1 block w-full max-w-48 text-xs" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
-+                onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); }} />
++                onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onLocalImage(file); event.currentTarget.value = ""; }} />
 +            </label>
 +          </div>
 +          <div class="flex min-h-40 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-neutral-700 bg-neutral-950/50 p-3">
@@ -3114,7 +3677,7 @@ index 0000000..7b664ec
 +                      style={`left:${preview.geometry.left / preview.geometry.width * 100}%; top:${preview.geometry.top / preview.geometry.height * 100}%; width:${sourceSize.width / preview.geometry.width * 100}%; height:${sourceSize.height / preview.geometry.height * 100}%;`} />
 +                  {/if}
 +                </div>
-+                <p class="mt-1 text-center text-xs text-neutral-500">灰色僅為介面標示，實際底圖使用原圖邊緣延續色；建立後須按「生成」。</p>
++                <p class="mt-1 text-center text-xs text-neutral-500">灰色僅為介面標示，實際底圖使用原圖邊緣延續色。</p>
 +              </div>
 +              <div class="space-y-1 text-xs text-neutral-300">
 +                <p>原始：{sourceSize.width} × {sourceSize.height} px</p>
@@ -3132,10 +3695,17 @@ index 0000000..7b664ec
 +        </section>
 +        <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
 +          <h3 class="font-semibold">04　執行</h3>
-+          <p class="text-xs text-neutral-400">先建立擴圖畫布及遮罩，再回到原生局部重繪頁確認提示詞並按「生成」。</p>
++          <p class="text-xs text-neutral-400">沿用目前生圖模型與提示詞，直接提交擴圖工作；不修改原工作分頁或覆蓋原始圖片。遮罩限制重新取樣區域，VAE 解碼仍可能使原圖像素略有差異。</p>
 +          <button disabled={!usable || !preview.geometry} class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
-+            onclick={() => onOutpaint(direction, amount, unit, outpaintDenoise)}>{busy ? "準備中…" : "建立擴圖畫布及遮罩"}</button>
++            onclick={() => onOutpaint(direction, amount, unit, outpaintDenoise)}>{busy ? (jobId ? "擴圖執行中…" : "準備中…") : "開始擴圖"}</button>
 +        </section>
++        {#if resultUrl}
++          <section class="space-y-2 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
++            <h3 class="font-semibold">05　擴圖結果</h3>
++            <img src={resultUrl} alt="本次擴圖結果" class="mx-auto max-h-96 w-full object-contain" />
++            <p class="text-xs text-neutral-400">本次結果已回傳圖庫，原始圖片保留。</p>
++          </section>
++        {/if}
 +      {:else}
 +        <section class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-4">
 +          <h3 class="font-semibold">03　後製預覽及執行</h3>
@@ -3145,13 +3715,17 @@ index 0000000..7b664ec
 +              <p class="text-xs text-neutral-300">原始圖片</p>
 +            </div>
 +            <div class="flex min-h-32 items-center justify-center rounded-lg border border-dashed border-neutral-700 bg-neutral-950/60 p-2">
-+              <p class="text-center text-xs text-neutral-500">處理後圖片會出現在原生圖庫，目前尚無結果</p>
++              {#if resultUrl}
++                <img src={resultUrl} alt="本次後製結果" class="max-h-48 w-full object-contain" />
++              {:else}
++                <p class="text-center text-xs text-neutral-500">尚無本次後製結果</p>
++              {/if}
 +            </div>
 +          </div>
-+          <p class="text-xs text-neutral-400">此步驟只會將已選的後製項目帶入原生流程，不會自動生成或覆蓋原圖。</p>
++          <p class="text-xs text-neutral-400">使用原生後製參數直接處理來源圖，跳過基礎以圖生圖重繪。結果保留於圖庫；原圖及目前工作分頁不變。放大若包含原生細化取樣，仍可能改變細節。</p>
 +          <button disabled={!usable || (!postUpscale && !postFacefix)}
 +            class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
-+            onclick={() => onNativeUpscale(postFacefix, postUpscale)}>{busy ? "準備中…" : "帶入原生後製流程"}</button>
++            onclick={() => onNativeUpscale(postFacefix, postUpscale)}>{busy ? (jobId ? "後製執行中…" : "準備中…") : "開始後製"}</button>
 +        </section>
 +      {/if}
 +    {:else if selected === "reference"}
@@ -3266,18 +3840,18 @@ index 0000000..7b664ec
 +        {#if referencePlan.plan && dependencyMessage}
 +          <p role="status" class="text-xs {dependencyReady ? 'text-neutral-400' : 'text-amber-300'}">{dependencyMessage}</p>
 +        {/if}
-+        <p class="text-xs text-neutral-400">按下後只帶入原生流程，請確認提示詞、模型與設定後再按「生成」。Anima 畫風轉換會依原生需求調整採樣器並停用 ControlNet／放大／臉修。</p>
++        <p class="text-xs text-neutral-400">帶入新的生圖工作分頁，保留原分頁。確認提示詞、模型與設定後再按「生成」。Anima 畫風轉換會在新分頁依原生需求調整採樣器並停用 ControlNet／放大／臉修。</p>
 +        <button class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
 +          disabled={!localBackend || !modelName || busy || referenceUploading !== null || !referencePlan.plan || dependencyReady !== true}
 +          onclick={() => onReferenceApply(referenceSettings)}>
-+          {busy || referenceUploading !== null ? "準備中…" : "帶入原生參考流程"}
++          {busy || referenceUploading !== null ? "準備中…" : "帶入新生圖分頁"}
 +        </button>
 +      </section>
 +    {/if}
 +    <!-- Keep the pose editor mounted while switching tools so edits are not discarded. -->
 +    <div class={selected === "pose" ? "" : "hidden"}>
-+      <CreativePoseEditor width={poseWidth} height={poseHeight} {sourceUrl} {sourceSize} {busy}
-+        canApply={poseUsable} availability={poseAvailability}
++      <CreativePoseEditor width={poseWidth} height={poseHeight} {sourceUrl} {sourceSize} busy={busy || sourceLoading}
++        canApply={poseUsable && !sourceLoading} availability={poseAvailability}
 +        {onPickImage} {onLocalImage} onDetect={onPoseDetect} onApply={onPoseApply} />
 +    </div>
 +    <!-- Keep the comic project mounted so switching tools retains unsaved edits. -->
@@ -3285,6 +3859,9 @@ index 0000000..7b664ec
 +      <CreativeComicEditor />
 +    </div>
 +
++    {#if jobId}
++      <p role="status" class="text-xs text-indigo-300">已提交本次工作，請查看原生生成佇列；完成後會顯示對應結果。</p>
++    {/if}
 +    {#if error}
 +      <p role="alert" class="rounded-lg border border-red-700/60 bg-red-950/30 p-3 text-xs text-red-300">{error}</p>
 +    {/if}
@@ -3304,7 +3881,7 @@ index 4d2a061..396fde3 100644
      {#if progress.isGenerating || repeatRunning}
        <button
 diff --git a/src/lib/components/generation/GenerationPage.svelte b/src/lib/components/generation/GenerationPage.svelte
-index 8efc97b..fac6219 100644
+index 8efc97b..086c404 100644
 --- a/src/lib/components/generation/GenerationPage.svelte
 +++ b/src/lib/components/generation/GenerationPage.svelte
 @@ -1,5 +1,6 @@
@@ -3345,7 +3922,17 @@ index 8efc97b..fac6219 100644
    import ContextMenu from "../ui/ContextMenu.svelte";
    import type { ContextMenuItem } from "../ui/ContextMenu.svelte";
    import InterrogateModal from "./InterrogateModal.svelte";
-@@ -77,10 +88,437 @@
+@@ -65,6 +76,9 @@
+   import { interrogateGalleryImage, interrogateImage } from "../../utils/api.js";
+   import { ipcListen, isTauri } from "../../utils/ipc.js";
+   import { progress } from "../../stores/progress.svelte.js";
++  import { submitGeneration } from "../../utils/generationSubmit.js";
++  import { generationTabs } from "../../stores/generationTabs.svelte.js";
++  import type { GenerationParams } from "../../types/index.js";
+   import {
+     isDroppableSection,
+     handleMetadataImport,
+@@ -77,10 +91,534 @@
  
    interface Props {
      mobileFriendly?: boolean;
@@ -3356,6 +3943,12 @@ index 8efc97b..fac6219 100644
  
    const storageSuffix = mobileFriendly ? ".mobile" : ".desktop";
 +  let creativeToolsOpen = $state(false);
++  let creativeToolsMounted = $state(false);
++  let creativeDisposed = false;
++  let creativeJobId = $state<string | null>(null);
++  let creativeResult = $state<OutputImage | null>(null);
++  let creativeResultTool = $state<CreativeTool | null>(null);
++  $effect(() => { if (creativeToolsOpen) creativeToolsMounted = true; });
 +  let creativeTool = $state<CreativeTool>("outpaint");
 +  let creativeSource = $state<OutputImage | null>(null);
 +  let creativeLocalUrl = $state<string | null>(null);
@@ -3445,6 +4038,10 @@ index 8efc97b..fac6219 100644
 +  }
 +
 +  function selectCreativeReference(image: OutputImage, kind: ReferenceKind = creativeReferencePickTarget) {
++    if (creativeBusy || creativeReferenceUploading) {
++      gallery.showToast("創作工具正在處理，請稍後再更換參考圖。", "error");
++      return;
++    }
 +    creativeReferencePickTarget = kind;
 +    creativeTool = "reference";
 +    creativeToolsOpen = true;
@@ -3475,6 +4072,15 @@ index 8efc97b..fac6219 100644
 +      creativeError = "請先選擇本地 ComfyUI 模型";
 +      return;
 +    }
++    const handoffTab = generationTabs.activeId;
++    const handoffCheckpoint = generation.checkpoint;
++    const handoffFamily = generation.modelFamily;
++    const openHandoffTab = () => {
++      if (generationTabs.activeId !== handoffTab || generation.checkpoint !== handoffCheckpoint || generation.modelFamily !== handoffFamily) {
++        throw new Error("目前工作分頁或模型已變更，請重新確認參考配置。");
++      }
++      generationTabs.newTab();
++    };
 +    const names = {
 +      character: creativeReferences.character?.name ?? null,
 +      outfit: creativeReferences.outfit?.name ?? null,
@@ -3487,6 +4093,7 @@ index 8efc97b..fac6219 100644
 +      const primary = creativeReferences[plan.ordered[0]];
 +      if (!primary) throw new Error("參考圖片未載入");
 +      if (plan.route === "qwen_edit") {
++        openHandoffTab();
 +        const previousMode = generation.mode;
 +        const previousModePrompt = generation.positivePrompt;
 +        generation.mode = "image_edit";
@@ -3510,12 +4117,14 @@ index 8efc97b..fac6219 100644
 +        if (!(await checkStyleTransferNodesReady())) {
 +          throw new Error("Anima 風格轉換需要 Untwisting RoPE 與 ImageScaleToTotalPixelsX 節點，尚未確認可用");
 +        }
++        openHandoffTab();
 +        generation.mode = "txt2img";
 +        await tick();
 +        generation.styleReferenceImage = primary.name;
 +        generation.styleTransferLowScaleEnd = 1 + settings.style.strength / 200;
 +        generation.styleTransferEnabled = true;
 +        generation.styleRefEnabled = false;
++        generation.guideImageEnabled = false;
 +        generation.controlnetEnabled = false;
 +        generation.upscaleEnabled = false;
 +        generation.facefixEnabled = false;
@@ -3535,13 +4144,16 @@ index 8efc97b..fac6219 100644
 +          !(await checkNodeAvailable("IPAdapterUnifiedLoader"))) {
 +          throw new Error("尚未偵測到 IPAdapterUnifiedLoader；請先於原生風格參考區安裝 IP-Adapter Plus");
 +        }
++        openHandoffTab();
 +        generation.mode = "txt2img";
 +        await tick();
 +        generation.styleRefImage = primary.name;
 +        generation.styleRefImage2 = null;
 +        generation.styleRefEnabled = true;
-+        if (plan.route === "anima_character") generation.styleTransferEnabled = false;
++        generation.styleTransferEnabled = false;
++        generation.guideImageEnabled = false;
 +        if (plan.route === "anima_character") {
++          generation.animaRefMethod = "anima_ref_adapter";
 +          generation.animaRefGuidance = 1 + settings.character.strength * 0.09;
 +        } else {
 +          generation.styleRefStrength = plan.nativeStrength ?? 0.6;
@@ -3550,7 +4162,7 @@ index 8efc97b..fac6219 100644
 +      }
 +      generation.saveSettings();
 +      creativeToolsOpen = false;
-+      gallery.showToast("08 參考圖片已帶入原生流程；確認設定後按「生成」。", "success");
++      gallery.showToast("08 參考圖片已帶入新的生圖分頁；原工作分頁保留，確認設定後按「生成」。", "success");
 +    } catch (e) {
 +      creativeError = e instanceof Error ? e.message : String(e);
 +    } finally {
@@ -3582,6 +4194,12 @@ index 8efc97b..fac6219 100644
 +  }
 +
 +  function selectCreativeSource(image: OutputImage, tool: CreativeTool) {
++    if (creativeBusy || creativeReferenceUploading) {
++      gallery.showToast("創作工具正在處理，請在本次工作完成後更換圖片。", "error");
++      return;
++    }
++    creativeResult = null;
++    creativeResultTool = null;
 +    if (creativeLocalUrl) URL.revokeObjectURL(creativeLocalUrl);
 +    creativeLocalUrl = null;
 +    creativeLocalBytes = null;
@@ -3603,7 +4221,7 @@ index 8efc97b..fac6219 100644
 +    }
 +  });
 +  async function creativeSelectLocal(file: File) {
-+    if (creativeBusy) return;
++    if (creativeBusy || creativeReferenceUploading) return;
 +    creativeBusy = true;
 +    creativeError = null;
 +    const localUrl = URL.createObjectURL(file);
@@ -3613,6 +4231,8 @@ index 8efc97b..fac6219 100644
 +      creativeLocalUrl = localUrl;
 +      creativeLocalBytes = bytes;
 +      creativeSource = null;
++      creativeResult = null;
++      creativeResultTool = null;
 +      void readCreativeSourceSize(null, bytes);
 +    } catch (error) {
 +      URL.revokeObjectURL(localUrl);
@@ -3621,48 +4241,90 @@ index 8efc97b..fac6219 100644
 +      creativeBusy = false;
 +    }
 +  }
++  /** Run only the selected image tool using a detached native generation request.
++   * The user's current work tab, model settings, and canvas stay intact.
++   */
++  function creativeImageParams(overrides: Partial<GenerationParams>): GenerationParams {
++    if (generation.isNovelAi || generation.mode === "video" || !generation.checkpoint) {
++      throw new Error("請先選擇本地 ComfyUI 圖片模型。");
++    }
++    return generation.toParams({
++      outsidePausedRun: true,
++      includeConditioningRegions: false,
++      overrides: {
++        batch_size: 1,
++        input_image: null,
++        mask_image: null,
++        grow_mask_by: 0,
++        refine_only: false,
++        upscale_enabled: false,
++        facefix_enabled: false,
++        save_pre_upscale_image: false,
++        controlnet: null,
++        style_ref_enabled: false,
++        style_transfer_enabled: false,
++        guide_image_enabled: false,
++        positive_regions: [],
++        detail_segments: [],
++        edit_reference_images: [],
++        moody_moss_hd: false,
++        moody_moss: undefined,
++        transparent_background: false,
++        self_correction: false,
++        ...overrides,
++      },
++    });
++  }
++
++  async function runCreativeImage(params: GenerationParams, tool: "outpaint" | "postprocess") {
++    if (creativeDisposed) return;
++    const id = await submitGeneration(params);
++    creativeJobId = id;
++    let leftQueueAt = 0;
++    while (!creativeDisposed) {
++      const pending = progress.pendingPrompts.some(p => p.promptId === id);
++      if (!pending && progress.takeFailed(id)) throw new Error("本次工作執行失敗，請查看原生生成佇列。原圖已保留。");
++      const image = gallery.sessionImages.find(i => i.prompt_id === id && !isVideoImage(i));
++      if (image && !pending) {
++        creativeResult = image;
++        creativeResultTool = tool;
++        gallery.showToast(tool === "outpaint" ? "擴圖完成" : "後製完成", "success");
++        return;
++      }
++      if (pending) leftQueueAt = 0;
++      else if (!leftQueueAt) leftQueueAt = Date.now();
++      else if (Date.now() - leftQueueAt > 60_000) {
++        throw new Error("未收到本次工作的圖片結果，請查看生成佇列及圖庫。");
++      }
++      await new Promise<void>(resolve => setTimeout(resolve, 300));
++    }
++  }
++
 +  async function creativeToOutpaint(direction: OutpaintDirection, amount: number, unit: OutpaintAmountUnit, denoise: number) {
 +    if ((!creativeSource && !creativeLocalBytes) || creativeBusy || creativeSourceLoading) return;
 +    if (!creativeOutpaintBytes || !creativeSourceSize) {
 +      creativeError = "尚未取得來源圖片尺寸，無法計算延伸範圍";
 +      return;
 +    }
-+    if (generation.isNovelAi || !generation.checkpoint) {
-+      creativeError = "請先選擇本地 ComfyUI 模型；NovelAI 模式目前不支援此工具。";
-+      return;
-+    }
 +    creativeBusy = true;
 +    creativeError = null;
 +    try {
++      const params = creativeImageParams({ mode: "inpainting", denoise });
 +      const prepared = await prepareOutpaint(creativeOutpaintBytes, direction, amount, unit);
 +      const unique = Date.now();
 +      const input = await uploadImageBytes(prepared.imageBytes, `creative_outpaint_${unique}.png`);
 +      const mask = await uploadImageBytes(prepared.maskBytes, `creative_outpaint_mask_${unique}.png`);
-+      const normalized = await normalizeGenerationInputBytes(prepared.imageBytes, input.name, prepared.imageWidth * prepared.imageHeight);
-+      canvas.clearStaging();
-+      canvas.clearInpaintSession();
-+      // Finish the inpaint-mode transition before installing the prepared mask:
-+      // otherwise the canvas initialization can clear generation.maskImage.
-+      generation.mode = "inpainting";
-+      await tick();
-+      canvas.isCanvasMode = false;
-+      generation.width = prepared.imageWidth;
-+      generation.height = prepared.imageHeight;
-+      applyNormalizedImagePreview(normalized);
-+      generation.inputImage = input.name;
-+      generation.maskImage = mask.name;
-+      generation.creativeOutpaintDimensions = { width: prepared.imageWidth, height: prepared.imageHeight };
-+      // Apply the strength only while this exact Creative Tools mask is active.
-+      generation.creativeOutpaintMask = mask.name;
-+      generation.creativeOutpaintDenoise = denoise;
-+      if (maskPreviewUrl) URL.revokeObjectURL(maskPreviewUrl);
-+      maskPreviewUrl = URL.createObjectURL(new Blob([new Uint8Array(prepared.maskBytes)], { type: "image/png" }));
-+      canvas.setPersistedMaskPreview(maskPreviewUrl);
-+      creativeToolsOpen = false;
-+      gallery.showToast("擴圖畫布與遮罩已載入。確認提示詞後按生成。", "success");
++      Object.assign(params, {
++        input_image: input.name,
++        mask_image: mask.name,
++        width: prepared.imageWidth,
++        height: prepared.imageHeight,
++      });
++      await runCreativeImage(params, "outpaint");
 +    } catch (error) {
 +      creativeError = error instanceof Error ? error.message : String(error);
 +    } finally {
++      creativeJobId = null;
 +      creativeBusy = false;
 +    }
 +  }
@@ -3711,6 +4373,8 @@ index 8efc97b..fac6219 100644
 +    if (creativeBusy) return;
 +    creativeError = null;
 +    const family = generation.modelFamily;
++    const handoffTab = generationTabs.activeId;
++    const handoffCheckpoint = generation.checkpoint;
 +    if (generation.isNovelAi || !generation.checkpoint ||
 +        !["anima", "illustrious", "sdxl", "pony", "kolors", "sd15"].includes(family)) {
 +      creativeError = "目前選擇的模型不支援已確認的原生 OpenPose ControlNet 路徑";
@@ -3731,6 +4395,10 @@ index 8efc97b..fac6219 100644
 +        throw new Error("缺少適用於目前模型的姿勢控制節點");
 +      }
 +      const uploaded = await uploadImageBytes(bytes, `creative_pose_${Date.now()}.png`);
++      if (generationTabs.activeId !== handoffTab || generation.checkpoint !== handoffCheckpoint || generation.modelFamily !== family) {
++        throw new Error("目前工作分頁或模型已變更，請重新確認姿勢配置。");
++      }
++      generationTabs.newTab();
 +      generation.mode = "txt2img";
 +      await tick();
 +      generation.controlnetMode = "custom";
@@ -3739,12 +4407,16 @@ index 8efc97b..fac6219 100644
 +      generation.controlnetPreprocessor = null; // Skeleton pixels are already OpenPose output.
 +      generation.controlnetImage = uploaded.name;
 +      generation.controlnetEnabled = true;
-+      if (family === "anima") generation.controlnetStrength = 1.0;
++      if (family === "anima") {
++        generation.controlnetStrength = 1.0;
++        generation.controlnetStartPercent = 0;
++        generation.controlnetEndPercent = 1;
++      }
 +      generation.styleTransferEnabled = false;
 +      generation.saveSettings();
 +      creativeToolsOpen = false;
-+      gallery.showToast(family === "anima" ? "22 骨架已交給 Anima LLLite Pose；確認後按生成。" :
-+        "22 骨架圖片已交給原生 ControlNet。確認設定後按生成。", "success");
++      gallery.showToast(family === "anima" ? "22 骨架已交給新分頁的 Anima LLLite Pose；確認後按生成。" :
++        "22 骨架已交給新分頁的原生 ControlNet；確認設定後按生成。", "success");
 +    } catch (error) {
 +      creativeError = error instanceof Error ? error.message : String(error);
 +    } finally {
@@ -3753,27 +4425,39 @@ index 8efc97b..fac6219 100644
 +  }
 +
 +  async function creativeToPostprocess(facefix: boolean, upscale: boolean) {
-+    if ((!creativeSource && !creativeLocalBytes) || creativeBusy) return;
-+    if (generation.isNovelAi || !generation.checkpoint) {
-+      creativeError = "請先選擇本地 ComfyUI 模型；NovelAI 模式目前不支援此工具。";
-+      return;
-+    }
++    if ((!creativeSource && !creativeLocalBytes) || creativeBusy || creativeSourceLoading || (!facefix && !upscale)) return;
 +    creativeBusy = true;
 +    creativeError = null;
 +    try {
-+      const input = creativeLocalBytes
-+        ? (await uploadImageBytes(creativeLocalBytes, `creative_postprocess_${Date.now()}.png`)).name
-+        : await uploadOutputImageForGenerationInput(creativeSource!, "creative_postprocess.png");
-+      generation.inputImage = input;
-+      generation.mode = "img2img";
-+      generation.upscaleEnabled = upscale;
-+      generation.facefixEnabled = facefix;
-+      creativeToolsOpen = false;
-+      await revealImageInputSection();
-+      gallery.showToast("已載入後製參數，確認模型與設定後按生成。", "success");
++      // The existing native refine-only graph loads the image directly and
++      // runs the selected upscale/face pass, without a base img2img sampler.
++      const params = creativeImageParams({
++        mode: "img2img",
++        refine_only: true,
++        upscale_enabled: upscale,
++        facefix_enabled: facefix,
++      });
++      if (facefix && !(await checkNodeAvailable("MooshieFaceDetailer"))) {
++        throw new Error("缺少臉部修復節點 MooshieFaceDetailer。");
++      }
++      if (upscale && params.upscale_method === "model" && !params.upscale_model) {
++        throw new Error("請先在原生放大設定選擇已安裝的放大模型。");
++      }
++      const source = creativeLocalBytes ?? (await loadOutputImageForGenerationInput(creativeSource!, "creative_postprocess.png")).bytes;
++      const bitmap = await createImageBitmap(new Blob([new Uint8Array(source)]));
++      try {
++        params.width = bitmap.width;
++        params.height = bitmap.height;
++      } finally {
++        bitmap.close();
++      }
++      const uploaded = await uploadImageBytes(source, `creative_postprocess_${Date.now()}.png`);
++      params.input_image = uploaded.name;
++      await runCreativeImage(params, "postprocess");
 +    } catch (error) {
 +      creativeError = error instanceof Error ? error.message : String(error);
 +    } finally {
++      creativeJobId = null;
 +      creativeBusy = false;
 +    }
 +  }
@@ -3784,7 +4468,7 @@ index 8efc97b..fac6219 100644
    const DIMENSIONS_LAYOUT_KEY = `mooshieui.generation.dimensions.layout.v1${storageSuffix}`;
    const SECTION_LAYOUT_KEY = `mooshieui.generation.sections.layout.v1${storageSuffix}`;
  
-@@ -97,6 +535,7 @@
+@@ -97,6 +635,7 @@
      | "novelai"
      | "naiFaceDetail"
      | "controlnet"
@@ -3792,7 +4476,7 @@ index 8efc97b..fac6219 100644
      | "styleTransfer"
      | "styleRef"
      | "facefix"
-@@ -150,6 +589,7 @@
+@@ -150,6 +689,7 @@
      novelai: "right",
      naiFaceDetail: "right",
      controlnet: "right",
@@ -3800,7 +4484,7 @@ index 8efc97b..fac6219 100644
      styleTransfer: "right",
      styleRef: "right",
      facefix: "right",
-@@ -184,6 +624,7 @@
+@@ -184,6 +724,7 @@
      "novelai",
      "naiFaceDetail",
      "controlnet",
@@ -3808,7 +4492,7 @@ index 8efc97b..fac6219 100644
      "styleTransfer",
      "styleRef",
      "facefix",
-@@ -391,6 +832,7 @@
+@@ -391,6 +932,7 @@
      if (section === "novelai") return locale.t('generation.novelai.title');
      if (section === "naiFaceDetail") return locale.t('generation.nai_face_detail.title');
      if (section === "controlnet") return locale.t('generation.controlnet.title');
@@ -3816,7 +4500,7 @@ index 8efc97b..fac6219 100644
      if (section === "facefix") return locale.t('generation.facefix.title');
      if (section === "styleTransfer") return locale.t('generation.style_transfer.title');
      if (section === "styleRef") return locale.t('generation.style_ref.title');
-@@ -465,6 +907,7 @@
+@@ -465,6 +1007,7 @@
    let samplerSectionOpen = $state(savedCollapse.sampler !== false);
    let novelaiSectionOpen = $state(savedCollapse.novelai !== false);
    let controlnetSectionOpen = $state(savedCollapse.controlnet !== false);
@@ -3824,7 +4508,7 @@ index 8efc97b..fac6219 100644
    let styleTransferSectionOpen = $state(savedCollapse.styleTransfer !== false);
    let styleRefSectionOpen = $state(savedCollapse.styleRef !== false);
    let naiFaceDetailSectionOpen = $state(savedCollapse.naiFaceDetail !== false);
-@@ -545,6 +988,7 @@
+@@ -545,6 +1088,7 @@
        sampler: samplerSectionOpen,
        novelai: novelaiSectionOpen,
        controlnet: controlnetSectionOpen,
@@ -3832,7 +4516,7 @@ index 8efc97b..fac6219 100644
        styleTransfer: styleTransferSectionOpen,
        styleRef: styleRefSectionOpen,
        naiFaceDetail: naiFaceDetailSectionOpen,
-@@ -932,6 +1376,10 @@
+@@ -932,6 +1476,10 @@
        { label: locale.t('generation.ctx.upscale'), action: () => upscaleImage(image) },
        { label: locale.t('generation.ctx.inpaint'), action: () => inpaintImage(image) },
        { label: locale.t('generation.ctx.outpaint'), action: () => outpaintImage(image) },
@@ -3843,7 +4527,18 @@ index 8efc97b..fac6219 100644
        // NovelAI only, and only with a key: the entry is hidden rather than
        // disabled, because there is nothing the user can do about it from here.
        ...(directorToolsAvailable()
-@@ -1881,6 +2329,7 @@
+@@ -1804,6 +2352,10 @@
+   });
+ 
+   onDestroy(() => {
++    creativeDisposed = true;
++    ++creativeRequestId;
++    if (creativeLocalUrl) URL.revokeObjectURL(creativeLocalUrl);
++    for (const kind of REFERENCE_KINDS) clearCreativeReference(kind);
+     if (pasteHandler) window.removeEventListener("paste", pasteHandler);
+     if (windowDragOverHandler) window.removeEventListener("dragover", windowDragOverHandler);
+     if (windowDropHandler) window.removeEventListener("drop", windowDropHandler);
+@@ -1881,6 +2433,7 @@
                aria-selected={generation.mode === mode.id}
                onclick={() => {
                  generation.mode = mode.id;
@@ -3851,7 +4546,7 @@ index 8efc97b..fac6219 100644
                  if (mode.id !== "inpainting") canvas.isCanvasMode = false;
                }}
                class="h-8 px-3.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-colors {generation.mode === mode.id
-@@ -2447,6 +2896,29 @@
+@@ -2447,6 +3000,29 @@
      </div>
    {/snippet}
  
@@ -3881,7 +4576,7 @@ index 8efc97b..fac6219 100644
    {#snippet renderSection(section: SectionId)}
      {#if section === "dimensions"}
        {@render dimensionsSection()}
-@@ -2472,6 +2944,8 @@
+@@ -2472,6 +3048,8 @@
        {@render naiFaceDetailSection()}
      {:else if section === "controlnet"}
        {@render controlnetSection()}
@@ -3890,7 +4585,7 @@ index 8efc97b..fac6219 100644
      {:else if section === "styleTransfer"}
        {@render styleTransferSection()}
      {:else if section === "styleRef"}
-@@ -2532,6 +3006,7 @@
+@@ -2532,6 +3110,7 @@
                    aria-selected={generation.mode === mode.id}
                    onclick={() => {
                      generation.mode = mode.id;
@@ -3898,34 +4593,41 @@ index 8efc97b..fac6219 100644
                      if (mode.id !== "inpainting") canvas.isCanvasMode = false;
                    }}
                    class="h-9 min-w-0 flex-1 truncate rounded-lg px-1.5 text-xs font-medium transition-colors {generation.mode === mode.id
-@@ -2650,7 +3125,11 @@
+@@ -2650,11 +3229,16 @@
      {#if !mobileFriendly}
        {@render previewTopBar()}
      {/if}
 -    {#if canvas.isCanvasMode}
-+    {#if creativeToolsOpen && generation.mode !== "video"}
-+      <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
-+        <CreativeToolsPanel selected={creativeTool} hasImage={creativeSource !== null || creativeLocalBytes !== null} sourceSize={creativeSourceSize} sourceLoading={creativeSourceLoading} modelName={generation.checkpoint || ""} modelFamily={generation.modelFamily} localBackend={!generation.isNovelAi} sourceUrl={creativeLocalUrl || creativeSource?.thumbnailUrl || creativeSource?.url || null} busy={creativeBusy} error={creativeError} referenceImages={creativeReferences} referenceUploading={creativeReferenceUploading} referencePickTarget={creativeReferencePickTarget} onReferencePick={pickCreativeReference} onReferenceLocal={creativeReferenceLocal} onReferenceCopy={copyCreativeReference} onReferenceClear={clearCreativeReference} onReferenceApply={creativeToReference} onSelect={(tool) => { creativeTool = tool; creativeError = null; }} onPickImage={revealCreativeGallery} onLocalImage={creativeSelectLocal} onOutpaint={creativeToOutpaint} onNativeUpscale={creativeToPostprocess} poseWidth={generation.width} poseHeight={generation.height} onPoseApply={creativeToPose} onPoseDetect={creativeDetectPose} onClose={() => creativeToolsOpen = false} />
++    {#if creativeToolsMounted || creativeToolsOpen}
++      <div class="flex-1 min-h-0 min-w-0 overflow-hidden" class:hidden={!creativeToolsOpen || generation.mode === "video"}>
++        <CreativeToolsPanel selected={creativeTool} hasImage={creativeSource !== null || creativeLocalBytes !== null} sourceSize={creativeSourceSize} sourceLoading={creativeSourceLoading} resultUrl={creativeResultTool === creativeTool ? (creativeResult?.url || creativeResult?.thumbnailUrl || creativeResult?.fullImageUrl || null) : null} jobId={creativeJobId} modelName={generation.checkpoint || ""} modelFamily={generation.modelFamily} localBackend={!generation.isNovelAi} sourceUrl={creativeLocalUrl || creativeSource?.thumbnailUrl || creativeSource?.url || null} busy={creativeBusy} error={creativeError} referenceImages={creativeReferences} referenceUploading={creativeReferenceUploading} referencePickTarget={creativeReferencePickTarget} onReferencePick={pickCreativeReference} onReferenceLocal={creativeReferenceLocal} onReferenceCopy={copyCreativeReference} onReferenceClear={clearCreativeReference} onReferenceApply={creativeToReference} onSelect={(tool) => { creativeTool = tool; creativeError = null; }} onPickImage={revealCreativeGallery} onLocalImage={creativeSelectLocal} onOutpaint={creativeToOutpaint} onNativeUpscale={creativeToPostprocess} poseWidth={generation.width} poseHeight={generation.height} onPoseApply={creativeToPose} onPoseDetect={creativeDetectPose} onClose={() => creativeToolsOpen = false} />
 +      </div>
-+    {:else if canvas.isCanvasMode}
++    {/if}
++    {#if (!creativeToolsOpen || generation.mode === "video") && canvas.isCanvasMode}
        <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
          <CanvasEditor bind:this={canvasEditorRef} />
        </div>
+-    {:else}
++    {:else if !creativeToolsOpen || generation.mode === "video"}
+       <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+         <!-- Preview area -->
+         <div
 diff --git a/src/lib/components/generation/LoraGallery.svelte b/src/lib/components/generation/LoraGallery.svelte
-index a2e2d87..562a1ac 100644
+index a2e2d87..8a8445b 100644
 --- a/src/lib/components/generation/LoraGallery.svelte
 +++ b/src/lib/components/generation/LoraGallery.svelte
-@@ -1,6 +1,8 @@
+@@ -1,6 +1,9 @@
  <script lang="ts">
 -  import { loraKeywords } from "../../stores/loraKeywords.svelte.js";
-+  import { onMount } from "svelte";
++  import { onMount, untrack } from "svelte";
++  import { createKeyedRequestQueue } from "../../utils/keyedRequestQueue.js";
    import LoraTriggerInput from "./LoraTriggerInput.svelte";
 +  import { ipcInvoke } from "../../utils/ipc.js";
 +  import { loraKeywords } from "../../stores/loraKeywords.svelte.js";
    import { civitaiModelPageUrl } from "../../utils/civitaiUrl.js";
    import { generation } from "../../stores/generation.svelte.js";
    import { models } from "../../stores/models.svelte.js";
-@@ -11,6 +13,9 @@
+@@ -11,6 +14,9 @@
    import { locale } from "../../stores/locale.svelte.js";
    import {
      civitaiLookupImage,
@@ -3935,7 +4637,7 @@ index a2e2d87..562a1ac 100644
      fetchCachedImage,
      getLoraCivitaiInfo,
      saveModelSidecarThumbnail,
-@@ -29,6 +34,9 @@
+@@ -29,6 +35,9 @@
    } from "../../utils/modelGallerySort.js";
    import ModelPreviewActions from "./ModelPreviewActions.svelte";
    import { h3UserLoraChoices } from "../../utils/h3Models.js";
@@ -3945,7 +4647,44 @@ index a2e2d87..562a1ac 100644
  
    interface Props {
      cardSize?: number;
-@@ -78,12 +86,36 @@
+@@ -44,17 +53,8 @@
+   interface CacheEntry {
+     data: LoraCivitaiInfo;
+     fetchedAt: number;
+-  }
+-
+-  /** Returns true when the entry actually contains CivitAI-sourced data. */
+-  function hasCivitaiData(entry: CacheEntry): boolean {
+-    const d = entry.data;
+-    return !!(d.civitai_name || d.civitai_model_id);
+-  }
+-
+-  function hasDisplayThumbnail(entry: CacheEntry): boolean {
+-    const d = entry.data;
+-    return !!(d.thumbnail_url || (d.civitai_images && d.civitai_images.length > 0));
++    // null means only the local cover/header has been read. Missing is a legacy full entry.
++    detailsFetchedAt?: number | null;
+   }
+ 
+   // Load cache from localStorage on init
+@@ -67,10 +67,12 @@
+         const now = Date.now();
+         const result: Record<string, CacheEntry> = {};
+         for (const [key, entry] of Object.entries(parsed)) {
+-          if (now - entry.fetchedAt >= CACHE_TTL) continue;
+-          if (hasCivitaiData(entry) || hasDisplayThumbnail(entry)) {
+-            result[key] = entry;
+-          }
++          if (!entry?.data || !Number.isFinite(entry.fetchedAt) || now - entry.fetchedAt >= CACHE_TTL) continue;
++          // A successful result with no cover is also a cache hit.
++          result[key] = {
++            ...entry,
++            detailsFetchedAt: entry.detailsFetchedAt === undefined ? entry.fetchedAt : entry.detailsFetchedAt,
++          };
+         }
+         return result;
+       }
+@@ -78,12 +80,39 @@
      return {};
    }
  
@@ -3953,7 +4692,10 @@ index a2e2d87..562a1ac 100644
 +  let cache = $state<Record<string, CacheEntry>>({});
 +  let cacheLoaded = false;
    let loading = $state<Record<string, boolean>>({});
++  let detailsLoading = $state<Record<string, boolean>>({});
++  let localErrors = $state<Record<string, string>>({});
    let errors = $state<Record<string, string>>({});
++  let disposed = false;
    let selectedLora = $state<string | null>(null);
 +  let strengthsLinked = $state(true);
 +  const selectedEntry = $derived((generation.mode === "video" ? generation.videoLoras : generation.loras).find((l) => l.name === selectedLora) ?? null);
@@ -3983,7 +4725,7 @@ index a2e2d87..562a1ac 100644
    let civitaiImageRef = $state("");
    let civitaiImportBusy = $state(false);
    let sortMode = $state<ModelGallerySort>(
-@@ -97,16 +129,6 @@
+@@ -97,16 +126,6 @@
    let applyMode = $state<LoraPresetApplyMode>("replace");
    let presetStatus = $state<string | null>(null);
    let presetError = $state<string | null>(null);
@@ -4000,7 +4742,7 @@ index a2e2d87..562a1ac 100644
    let loraInfoAccessBlocked = $state<string | null>(null);
  
    function isAccessDeniedError(message: string): boolean {
-@@ -120,6 +142,124 @@
+@@ -120,6 +139,140 @@
      );
    }
  
@@ -4013,9 +4755,16 @@ index a2e2d87..562a1ac 100644
 +    const onClassificationSaved = (event: Event) => {
 +      const { filename, types } = (event as CustomEvent<{ filename: string; types: LoraType[] }>).detail;
 +      categoryOverrides = { ...categoryOverrides, [filename.replaceAll("\\", "/")]: types };
++      invalidateLoraCache(filename);
 +    };
 +    window.addEventListener("mooshieui:lora-category-updated", onClassificationSaved);
-+    return () => window.removeEventListener("mooshieui:lora-category-updated", onClassificationSaved);
++    return () => {
++      disposed = true;
++      localQueue.stop();
++      detailsQueue.stop();
++      imageQueue.stop();
++      window.removeEventListener("mooshieui:lora-category-updated", onClassificationSaved);
++    };
 +  });
 +
 +  // Read all local ModelSpec tags before relying on folder-name fallbacks.
@@ -4037,6 +4786,7 @@ index a2e2d87..562a1ac 100644
 +
 +  async function scanModelspecTags(filenames: string[], scope: string) {
 +    for (let index = 0; index < filenames.length; index += 6) {
++      if (disposed) return;
 +      const batch = filenames.slice(index, index + 6);
 +      const result = await Promise.all(batch.map(async (filename) => {
 +        try {
@@ -4047,7 +4797,7 @@ index a2e2d87..562a1ac 100644
 +          return [filename, ""] as const;
 +        }
 +      }));
-+      if (scope !== modelspecScanScope) return;
++      if (disposed || scope !== modelspecScanScope) return;
 +      modelspecTags = { ...modelspecTags, ...Object.fromEntries(result) };
 +    }
 +  }
@@ -4072,8 +4822,8 @@ index a2e2d87..562a1ac 100644
 +    void searchQuery;
 +    void sortMode;
 +    visibleCount = 30;
-+    visibleLoraNames = new Set();
-+    fetchQueue = [];
++    // Keyed cards that remain mounted retain their observer and visibility.
++    // Pending requests are pruned against the current page below.
 +  });
 +
 +  $effect(() => {
@@ -4101,6 +4851,14 @@ index a2e2d87..562a1ac 100644
 +    refreshMenuOpen = false;
 +    const ok = await models.refresh();
 +    if (!ok) refreshError = "更新本地 LoRA 清單失敗";
++    else {
++      loraInfoAccessBlocked = null;
++      imageErrors = {};
++      for (const filename of new Set([...Object.keys(cache), ...visibleLoraNames, ...(selectedLora ? [selectedLora] : [])])) {
++        invalidateLoraCache(filename, false);
++      }
++      saveCache();
++    }
 +    await updateLocalFiles();
 +  }
 +
@@ -4125,7 +4883,7 @@ index a2e2d87..562a1ac 100644
    function saveCache() {
      try {
        localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
-@@ -141,11 +281,22 @@
+@@ -141,11 +294,22 @@
        : models.imageLorasFor(generation.modelFamily),
    );
    const activeStack = $derived(videoMode ? generation.videoLoras : generation.loras);
@@ -4149,7 +4907,7 @@ index a2e2d87..562a1ac 100644
      if (q) {
        list = list.filter((name) => {
          const display = displayName(name).toLowerCase();
-@@ -168,10 +319,22 @@
+@@ -168,10 +332,22 @@
  
    // Folder tree for the "tree" sort mode, built from the already-filtered and
    // enabled-first list so grouping and ordering stay consistent with the grid.
@@ -4173,7 +4931,7 @@ index a2e2d87..562a1ac 100644
    function toggleFolder(path: string) {
      const next = new Set(collapsedFolders);
      if (next.has(path)) next.delete(path);
-@@ -197,6 +360,29 @@
+@@ -197,6 +373,29 @@
      generation.saveSettings();
    }
  
@@ -4203,7 +4961,7 @@ index a2e2d87..562a1ac 100644
    function clearPresetMessages() {
      presetStatus = null;
      presetError = null;
-@@ -252,7 +438,7 @@
+@@ -252,7 +451,7 @@
        presetError = locale.t("lora_presets.error.not_found");
        return;
      }
@@ -4212,37 +4970,236 @@ index a2e2d87..562a1ac 100644
      generation.saveSettings();
      if (result.missingNames.length > 0) {
        presetError = locale.t("lora_presets.applied_missing", { names: result.missingNames.join(", ") });
-@@ -333,11 +519,12 @@
-     enqueueFetch(filename);
+@@ -275,81 +474,170 @@
+     presetStatus = locale.t("lora_presets.deleted");
+   }
+ 
+-  // Lazy fetch: only fetch info for visible LoRAs
+-  let fetchQueue: string[] = [];
+-  let fetching = false;
++  function isLoraNeeded(filename: string): boolean {
++    return !disposed && (filename === selectedLora ||
++      (loadReady && localExpanded && visibleLoraNames.has(filename) && pagedLoras.includes(filename)));
++  }
++
++  const localQueue = createKeyedRequestQueue({
++    concurrency: 4,
++    isNeeded: isLoraNeeded,
++    run: fetchLocalLoraInfo,
++  });
++  const detailsQueue = createKeyedRequestQueue({
++    concurrency: 2,
++    isNeeded: (filename) => !loraInfoAccessBlocked && isLoraNeeded(filename),
++    run: fetchLoraDetails,
++  });
+ 
+   function enqueueFetch(filename: string) {
+-    if (loraInfoAccessBlocked) return;
+-    if (loading[filename] || fetchQueue.includes(filename)) return;
++    if (!isLoraNeeded(filename)) return;
+     const cached = cache[filename];
+-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL && hasDisplayThumbnail(cached)) {
+-      return;
++    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
++      enqueueDetails(filename);
++    } else if (!localErrors[filename]) {
++      localQueue.enqueue(filename, filename === selectedLora);
+     }
+-    fetchQueue.push(filename);
+-    processFetchQueue();
+   }
+ 
+-  async function processFetchQueue() {
+-    if (fetching) return;
+-    fetching = true;
+-    while (fetchQueue.length > 0) {
+-      const filename = fetchQueue.shift()!;
+-      await fetchLoraInfo(filename);
+-    }
+-    fetching = false;
++  function enqueueDetails(filename: string) {
++    const cached = cache[filename];
++    if (!cached || Date.now() - cached.fetchedAt >= CACHE_TTL ||
++        loraInfoAccessBlocked || errors[filename] || localErrors[filename]) return;
++    if (cached.detailsFetchedAt && Date.now() - cached.detailsFetchedAt < CACHE_TTL) return;
++    detailsQueue.enqueue(filename, filename === selectedLora);
+   }
+ 
+-  async function fetchLoraInfo(filename: string) {
++  // Local sidecar/header reads never wait for hashing or an external service.
++  async function fetchLocalLoraInfo(filename: string, isCurrent: () => boolean) {
+     loading = { ...loading, [filename]: true };
+-    errors = { ...errors, [filename]: "" };
++    try {
++      const info = await getLoraCivitaiInfo(filename, { localOnly: true });
++      if (!isCurrent()) return;
++      const previous = cache[filename];
++      const data: LoraCivitaiInfo = {
++        ...(previous?.data ?? info),
++        filename: info.filename,
++        // A removed local cover may still fall back to an existing remote preview.
++        thumbnail_url: info.thumbnail_url || previous?.data.civitai_images?.[0]?.url,
++        modelspec_title: info.modelspec_title,
++        modelspec_author: info.modelspec_author,
++        modelspec_architecture: info.modelspec_architecture,
++        modelspec_trigger_phrase: info.modelspec_trigger_phrase,
++        modelspec_description: info.modelspec_description,
++        modelspec_tags: info.modelspec_tags,
++      };
++      cache = { ...cache, [filename]: {
++        data,
++        fetchedAt: Date.now(),
++        detailsFetchedAt: previous?.detailsFetchedAt ?? null,
++      } };
++      loraKeywords.ingest(filename, data);
++      saveCache();
++      enqueueDetails(filename);
++    } catch (e) {
++      if (isCurrent()) localErrors = { ...localErrors, [filename]: e instanceof Error ? e.message : String(e) };
++    } finally {
++      if (isCurrent()) loading = { ...loading, [filename]: false };
++    }
++  }
++
++  async function fetchLoraDetails(filename: string, isCurrent: () => boolean) {
++    detailsLoading = { ...detailsLoading, [filename]: true };
+     try {
+       const info = await getLoraCivitaiInfo(filename);
+-      cache = { ...cache, [filename]: { data: info, fetchedAt: Date.now() } };
+-      loraKeywords.ingest(filename, info);
+-      // Only persist to localStorage when CivitAI data was retrieved.
+-      // Empty results (failed auth, pre-fix) stay in-memory only so they
+-      // re-fetch fresh next session once an API key is configured.
+-      if (info.civitai_name || info.civitai_model_id || info.thumbnail_url?.startsWith("data:")) {
+-        saveCache();
+-      }
++      if (!isCurrent()) return;
++      const localThumbnail = cache[filename]?.data.thumbnail_url;
++      const data = {
++        ...info,
++        thumbnail_url: localThumbnail?.startsWith("data:") ? localThumbnail : info.thumbnail_url,
++      };
++      const now = Date.now();
++      cache = { ...cache, [filename]: { data, fetchedAt: now, detailsFetchedAt: now } };
++      loraKeywords.ingest(filename, data);
++      // Successful empty results are cached too; switching folders does not refetch them.
++      saveCache();
+     } catch (e) {
++      if (!isCurrent()) return;
+       const message = e instanceof Error ? e.message : String(e);
+       errors = { ...errors, [filename]: message };
+-      if (isAccessDeniedError(message)) {
+-        loraInfoAccessBlocked = message;
+-        fetchQueue = [];
+-      }
++      if (isAccessDeniedError(message)) loraInfoAccessBlocked = message;
++      // Keep the local cover and metadata already displayed.
+     } finally {
+-      loading = { ...loading, [filename]: false };
++      if (isCurrent()) detailsLoading = { ...detailsLoading, [filename]: false };
++    }
++  }
++
++  function invalidateLoraCache(filename: string, persist = true) {
++    localQueue.invalidate(filename);
++    detailsQueue.invalidate(filename);
++    localErrors = { ...localErrors, [filename]: "" };
++    errors = { ...errors, [filename]: "" };
++    loading = { ...loading, [filename]: false };
++    detailsLoading = { ...detailsLoading, [filename]: false };
++    imageIndex = { ...imageIndex, [filename]: 0 };
++    const previous = cache[filename];
++    if (previous) {
++      cache = { ...cache, [filename]: { ...previous, fetchedAt: 0, detailsFetchedAt: null } };
+     }
++    if (persist) saveCache();
++    // enqueue waits for an invalidated in-flight request before starting its replacement.
++    localQueue.enqueue(filename, filename === selectedLora);
+   }
+ 
+   function refetchLora(filename: string) {
+     loraInfoAccessBlocked = null;
+-    delete cache[filename];
+-    cache = { ...cache };
+-    saveCache();
+-    enqueueFetch(filename);
++    const url = currentImageUrl(filename);
++    if (url) retryImage(url);
++    invalidateLoraCache(filename);
    }
  
 -  // IntersectionObserver action to trigger lazy loading
-+  // Only cards intersecting the viewport may fetch model metadata and thumbnails.
++  function retryVisibleDetails() {
++    loraInfoAccessBlocked = null;
++    for (const filename of new Set([...visibleLoraNames, ...(selectedLora ? [selectedLora] : [])])) {
++      errors = { ...errors, [filename]: "" };
++      enqueueFetch(filename);
++    }
++  }
++
++  // Keyed cards can survive filters and sorting, so observe until the node is destroyed.
    function lazyFetch(node: HTMLElement, filename: string) {
++    let visible = false;
++    function setVisible(nextVisible: boolean) {
++      if (visible === nextVisible || disposed) return;
++      visible = nextVisible;
++      const next = new Set(visibleLoraNames);
++      if (visible) next.add(filename);
++      else next.delete(filename);
++      visibleLoraNames = next;
++    }
      const observer = new IntersectionObserver(
-       (entries) => {
-         if (entries[0]?.isIntersecting) {
-+          visibleLoraNames = new Set([...visibleLoraNames, filename]);
-           enqueueFetch(filename);
-           observer.disconnect();
-         }
-@@ -346,7 +533,14 @@
+-      (entries) => {
+-        if (entries[0]?.isIntersecting) {
+-          enqueueFetch(filename);
+-          observer.disconnect();
+-        }
+-      },
+-      { threshold: 0.1 }
++      (entries) => setVisible(Boolean(entries[0]?.isIntersecting)),
++      { threshold: 0.1 },
      );
      observer.observe(node);
      return {
 -      destroy() { observer.disconnect(); }
 +      destroy() {
 +        observer.disconnect();
-+        if (visibleLoraNames.has(filename)) {
-+          const next = new Set(visibleLoraNames);
-+          next.delete(filename);
-+          visibleLoraNames = next;
-+        }
-+      }
++        setVisible(false);
++      },
      };
    }
  
-@@ -497,7 +691,10 @@
++  $effect(() => {
++    const visible = [...visibleLoraNames];
++    const selected = selectedLora;
++    void pagedLoras;
++    void loadReady;
++    void localExpanded;
++    untrack(() => {
++      localQueue.prune();
++      detailsQueue.prune();
++      if (selected) enqueueFetch(selected);
++      for (const filename of visible) enqueueFetch(filename);
++    });
++  });
++
+   function getInfo(filename: string): LoraCivitaiInfo | null {
+     return cache[filename]?.data ?? null;
+   }
+@@ -401,12 +689,6 @@
+     if (prevUrl && !prevUrl.startsWith("data:")) resolveImage(prevUrl);
+   }
+ 
+-  async function invalidateLoraCache(filename: string) {
+-    delete cache[filename];
+-    cache = { ...cache };
+-    await fetchLoraInfo(filename);
+-  }
+-
+   async function setSidecarFromPreview(loraFilename: string) {
+     const url = currentImageUrl(loraFilename);
+     if (!url) {
+@@ -497,7 +779,10 @@
    }
  
    function addTriggerWord(loraName: string, word: string) {
@@ -4254,23 +5211,97 @@ index a2e2d87..562a1ac 100644
      generation.saveSettings();
    }
  
-@@ -526,38 +723,28 @@
-     }
+@@ -506,58 +791,83 @@
+     return locale.formatCompactCountUpperK(n);
+   }
+ 
+-  // Resolved data-URL cache: civitai url → "data:image/...;base64,..."
+-  // Populated lazily when an image tile becomes visible.
++  // Card and detail previews share one in-memory cache. The backend owns disk caching.
+   let resolvedImages = $state<Record<string, string>>({});
+-  let resolvingImages = new Set<string>();
++  let imageErrors = $state<Record<string, string>>({});
+ 
+-  async function resolveImage(url: string): Promise<void> {
+-    if (resolvedImages[url] || resolvingImages.has(url)) return;
+-    resolvingImages.add(url);
+-    try {
+-      const dataUrl = await fetchCachedImage(url);
+-      resolvedImages = { ...resolvedImages, [url]: dataUrl };
+-    } catch (e) {
+-      // Leave unresolved — the fallback placeholder will show. Log so a broken
+-      // preview fetch is diagnosable instead of silently blank.
+-      console.warn(`LoraGallery: failed to load preview ${url}`, e);
+-    } finally {
+-      resolvingImages.delete(url);
+-    }
++  function isImageNeeded(url: string): boolean {
++    return !disposed && [selectedLora, ...visibleLoraNames].some((filename) =>
++      filename && isLoraNeeded(filename) && currentImageUrl(filename) === url);
    }
  
 -  // Resolve the currently-visible image for a LoRA whenever it changes.
-+  // Keep cached previews lazy too: do not fetch every image in localStorage on startup.
-   $effect(() => {
+-  $effect(() => {
 -    for (const loraName of Object.keys(cache)) {
-+    if (!loadReady) return;
-+    for (const loraName of visibleLoraNames) {
-       const url = currentImageUrl(loraName);
+-      const url = currentImageUrl(loraName);
 -      if (url && !resolvedImages[url]) {
 -        resolveImage(url);
-+      if (url && !url.startsWith("data:") && !resolvedImages[url]) {
-+        void resolveImage(url);
++  const imageQueue = createKeyedRequestQueue({
++    concurrency: 3,
++    isNeeded: isImageNeeded,
++    run: async (url, isCurrent) => {
++      try {
++        const dataUrl = await fetchCachedImage(url);
++        if (isCurrent()) resolvedImages = { ...resolvedImages, [url]: dataUrl };
++      } catch (e) {
++        if (isCurrent()) imageErrors = { ...imageErrors, [url]: e instanceof Error ? e.message : String(e) };
        }
-     }
+-    }
++    },
++  });
++
++  function resolvedImageUrl(url: string | null): string | null {
++    if (!url || imageErrors[url]) return null;
++    return url.startsWith("data:") ? url : (resolvedImages[url] ?? null);
++  }
++
++  function resolveImage(url: string) {
++    if (url.startsWith("data:") || resolvedImages[url] || imageErrors[url]) return;
++    imageQueue.enqueue(url, !!selectedLora && currentImageUrl(selectedLora) === url);
++  }
++
++  function retryImage(url: string) {
++    imageErrors = { ...imageErrors, [url]: "" };
++    const next = { ...resolvedImages };
++    delete next[url];
++    resolvedImages = next;
++    if (!url.startsWith("data:")) imageQueue.retry(url, !!selectedLora && currentImageUrl(selectedLora) === url);
++  }
++
++  function retryPreview(filename: string) {
++    const url = currentImageUrl(filename);
++    if (!url || url.startsWith("data:")) refetchLora(filename);
++    else retryImage(url);
++  }
++
++  function markImageFailed(url: string) {
++    imageErrors = { ...imageErrors, [url]: "圖片無法顯示，請重試。" };
++  }
++
++  // Track currently visible cards, plus the fixed selected preview. Leaving a
++  // folder drops only pending work; in-flight results remain useful in the cache.
++  $effect(() => {
++    const names = [selectedLora, ...visibleLoraNames].filter((name): name is string => !!name);
++    void pagedLoras;
++    void localExpanded;
++    void loadReady;
++    const urls = names.filter(isLoraNeeded).map(currentImageUrl).filter((url): url is string => !!url);
++    void resolvedImages;
++    void imageErrors;
++    untrack(() => {
++      imageQueue.prune();
++      for (const url of urls) resolveImage(url);
++    });
    });
  </script>
  
@@ -4307,7 +5338,7 @@ index a2e2d87..562a1ac 100644
      <div class="flex items-center gap-2">
        <select
          bind:value={selectedPresetId}
-@@ -618,11 +805,26 @@
+@@ -618,11 +928,26 @@
      {#if presetError}
        <p class="text-amber-300">{presetError}</p>
      {/if}
@@ -4336,7 +5367,7 @@ index a2e2d87..562a1ac 100644
    <div class="px-2 pt-1 pb-0.5 shrink-0">
      {#if !civitaiScan.running && !civitaiScan.summary && !civitaiScan.progress}
        <button
-@@ -701,54 +903,51 @@
+@@ -701,54 +1026,51 @@
      {/if}
    </div>
  
@@ -4430,7 +5461,18 @@ index a2e2d87..562a1ac 100644
    </div>
  
    {#if loraInfoAccessBlocked}
-@@ -772,9 +971,15 @@
+@@ -758,9 +1080,7 @@
+         <button
+           type="button"
+           class="shrink-0 text-amber-100 underline hover:text-white"
+-          onclick={() => {
+-            loraInfoAccessBlocked = null;
+-          }}
++          onclick={retryVisibleDetails}
+         >
+           {locale.t("common.retry")}
+         </button>
+@@ -772,20 +1092,25 @@
      <div class="flex items-center justify-center flex-1 text-neutral-500 text-xs">
        <p class="max-w-sm px-4 text-center">{locale.t(videoMode ? 'lora.no_h3_loras' : 'lora.no_loras')}</p>
      </div>
@@ -4447,7 +5489,22 @@ index a2e2d87..562a1ac 100644
      </div>
    {:else}
      {#snippet loraCard(loraName: string)}
-@@ -797,7 +1002,7 @@
+         {@const info = getInfo(loraName)}
+-        {@const isLoading = loading[loraName]}
+-        {@const error = errors[loraName]}
++        {@const isLoading = loading[loraName] || detailsLoading[loraName]}
++        {@const error = localErrors[loraName] || errors[loraName]}
+         {@const accessDenied = !!error && isAccessDeniedError(error)}
+         {@const imgUrl = currentImageUrl(loraName)}
+-        {@const resolvedUrl = imgUrl
+-          ? (imgUrl.startsWith("data:") ? imgUrl : (resolvedImages[imgUrl] ?? null))
+-          : null}
++        {@const resolvedUrl = resolvedImageUrl(imgUrl)}
++        {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
+         {@const imgCount = getDisplayImages(loraName).length}
+         {@const imgIdx = imageIndex[loraName] ?? 0}
+         {@const isSelected = selectedLora === loraName}
+@@ -797,7 +1122,7 @@
            class="aspect-[3/4] flex flex-col rounded-lg border bg-neutral-900/60 overflow-hidden transition-colors cursor-pointer group {enabled
              ? 'border-indigo-500/60 ring-1 ring-indigo-500/20'
              : isSelected ? 'border-neutral-600' : 'border-neutral-800 hover:border-neutral-700'}"
@@ -4456,7 +5513,41 @@ index a2e2d87..562a1ac 100644
          >
            <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
            <!-- Image area -->
-@@ -908,6 +1113,8 @@
+@@ -809,19 +1134,28 @@
+                 {locale.t('lora.on')}
+               </div>
+             {/if}
+-            {#if isLoading || (imgUrl && !resolvedUrl)}
+-              <div class="absolute inset-0 flex items-center justify-center">
+-                <div class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
+-              </div>
+-            {:else if resolvedUrl}
++            {#if resolvedUrl}
+               <img
+                 src={resolvedUrl}
+                 alt={displayName(loraName)}
+                 class="w-full h-full object-cover"
++                loading="lazy"
++                decoding="async"
++                onerror={() => { if (imgUrl) markImageFailed(imgUrl); }}
+               />
+               {#if imgUrl}
+                 <ModelPreviewActions imageUrl={imgUrl} modelLabel={displayName(loraName)} />
+               {/if}
++            {:else if previewError}
++              <div class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-2">
++                <span class="text-center text-[10px] text-neutral-400" title={previewError}>縮圖載入失敗</span>
++                <button type="button" class="text-[10px] text-indigo-300 hover:underline"
++                  onclick={(e) => { e.stopPropagation(); retryPreview(loraName); }}>重試圖片</button>
++              </div>
++            {:else if isLoading || (imgUrl && isLoraNeeded(loraName))}
++              <div class="absolute inset-0 flex items-center justify-center">
++                <div class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
++              </div>
+             {:else if error}
+               <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-2">
+                 <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-neutral-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+@@ -908,6 +1242,8 @@
                    {displayName(loraName)}
                  </h4>
                </button>
@@ -4465,7 +5556,7 @@ index a2e2d87..562a1ac 100644
                {#if info?.civitai_model_id}
                  <a
                    href={civitaiModelPageUrl(info.civitai_model_id, info.civitai_nsfw)}
-@@ -969,7 +1176,6 @@
+@@ -969,7 +1305,6 @@
                  {/if}
                </div>
              {/if}
@@ -4473,7 +5564,7 @@ index a2e2d87..562a1ac 100644
            </div>
          </div>
      {/snippet}
-@@ -1005,8 +1211,31 @@
+@@ -1005,8 +1340,38 @@
        </div>
      {/snippet}
  
@@ -4487,12 +5578,19 @@ index a2e2d87..562a1ac 100644
 +          </div>
 +          {#each pagedLoras as loraName (loraName)}
 +            {@const imgUrl = currentImageUrl(loraName)}
-+            {@const thumbUrl = imgUrl ? (imgUrl.startsWith("data:") ? imgUrl : resolvedImages[imgUrl]) : null}
++            {@const thumbUrl = resolvedImageUrl(imgUrl)}
++            {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
 +            {@const active = isLoraEnabled(loraName)}
 +            <div use:lazyFetch={loraName} class="grid grid-cols-[44px_minmax(100px,2fr)_minmax(55px,1fr)_minmax(60px,1fr)_55px_36px] items-center gap-2 rounded border px-1 py-1 transition-colors {active ? 'border-indigo-500/60 bg-indigo-500/15' : 'border-neutral-800 hover:bg-neutral-800/60'}">
 +              <button type="button" class="col-span-5 grid grid-cols-[44px_minmax(100px,2fr)_minmax(55px,1fr)_minmax(60px,1fr)_55px] items-center gap-2 text-left" aria-pressed={active}
 +                onclick={() => { selectLora(loraName); toggleLoraByName(loraName); }}>
-+                {#if thumbUrl}<img src={thumbUrl} alt="" class="h-10 w-10 rounded object-cover" />{:else}<span class="flex h-10 w-10 items-center justify-center rounded bg-neutral-800 text-neutral-600">▧</span>{/if}
++                {#if thumbUrl}
++                  <img src={thumbUrl} alt="" class="h-10 w-10 rounded object-cover" loading="lazy" decoding="async"
++                    onerror={() => { if (imgUrl) markImageFailed(imgUrl); }} />
++                {:else}
++                  <span class="flex h-10 w-10 items-center justify-center rounded bg-neutral-800 text-neutral-500"
++                    title={previewError ? "縮圖載入失敗，開啟詳細資訊可重試" : "尚無模型縮圖"}>{previewError ? "!" : "▧"}</span>
++                {/if}
 +                <span class="truncate font-medium text-neutral-200" title={loraName}>{displayName(loraName)}{active ? " ✓" : ""}</span>
 +                <span class="truncate text-neutral-400" title={localTypes(loraName)}>{localTypes(loraName)}</span>
 +                <span class="truncate text-neutral-400" title={localBase(loraName)}>{localBase(loraName)}</span>
@@ -4507,7 +5605,7 @@ index a2e2d87..562a1ac 100644
          <div class="space-y-0.5">
            {#each loraTree.folders as folder (folder.path)}
              {@render folderGroup(folder, 0)}
-@@ -1021,11 +1250,102 @@
+@@ -1021,11 +1386,117 @@
          </div>
        {:else}
          <div class="grid gap-2.5" style="grid-template-columns: repeat(auto-fill, minmax({cardSize}px, 1fr));">
@@ -4536,15 +5634,30 @@ index a2e2d87..562a1ac 100644
 +      {@const info = getInfo(selectedLora)}
 +      {@const file = getLocalFile(selectedLora)}
 +      {@const imgUrl = currentImageUrl(selectedLora)}
-+      {@const resolved = imgUrl ? (imgUrl.startsWith("data:") ? imgUrl : resolvedImages[imgUrl]) : null}
++      {@const resolved = resolvedImageUrl(imgUrl)}
++      {@const previewError = imgUrl ? imageErrors[imgUrl] : ""}
++      {@const infoError = localErrors[selectedLora] || errors[selectedLora]}
 +      <div class="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">
 +        <div class="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900">
 +          {#if resolved}
-+            <img src={resolved} alt={displayName(selectedLora)} class="h-full w-full object-contain" />
++            <img src={resolved} alt={displayName(selectedLora)} class="h-full w-full object-contain" decoding="async"
++              onerror={() => { if (imgUrl) markImageFailed(imgUrl); }} />
++          {:else if previewError}
++            <div class="space-y-2 p-3 text-center">
++              <p class="text-neutral-400" title={previewError}>縮圖載入失敗</p>
++              <button type="button" class="text-indigo-300 hover:underline" onclick={() => retryPreview(selectedLora!)}>重試圖片</button>
++            </div>
++          {:else if loading[selectedLora] || detailsLoading[selectedLora] || imgUrl}
++            <span class="text-neutral-400">正在載入縮圖…</span>
 +          {:else}
 +            <span class="text-neutral-500">尚無模型縮圖</span>
 +          {/if}
 +        </div>
++        {#if infoError}
++          <p class="text-[11px] text-amber-300" title={infoError}>模型資訊讀取失敗。
++            <button type="button" class="underline" onclick={() => refetchLora(selectedLora!)}>重試</button>
++          </p>
++        {/if}
 +        <div>
 +          <h4 class="break-all text-sm font-medium text-neutral-100">{displayName(selectedLora)}</h4>
 +          <p class="mt-1 break-all text-[11px] text-neutral-500">{localTypes(selectedLora)} · {localBase(selectedLora)}</p>
@@ -4789,6 +5902,40 @@ index fb56c6c..d3edfc4 100644
        differential_diffusion: this.differentialDiffusion,
        input_image: this.inputImage,
        mask_image: this.maskImage,
+diff --git a/src/lib/utils/api.ts b/src/lib/utils/api.ts
+index 93338fb..358c6c2 100644
+--- a/src/lib/utils/api.ts
++++ b/src/lib/utils/api.ts
+@@ -1320,10 +1320,26 @@ export interface CheckpointCivitaiInfo {
+   modelspec_tags?: string;
+ }
+ 
+-export async function getLoraCivitaiInfo(
+-  filename: string
++const loraInfoRequests = new Map<string, Promise<LoraCivitaiInfo>>();
++
++/** localOnly reads the existing cover and header without hashing weights or calling CivitAI. */
++export function getLoraCivitaiInfo(
++  filename: string,
++  options: { localOnly?: boolean } = {},
+ ): Promise<LoraCivitaiInfo> {
+-  return ipcInvoke("get_lora_civitai_info", { filename });
++  const localOnly = options.localOnly === true;
++  const key = JSON.stringify([filename, localOnly]);
++  const pending = loraInfoRequests.get(key);
++  if (pending) return pending;
++
++  const request = ipcInvoke<LoraCivitaiInfo>("get_lora_civitai_info", {
++    filename,
++    localOnly,
++  }).finally(() => {
++    loraInfoRequests.delete(key);
++  });
++  loraInfoRequests.set(key, request);
++  return request;
+ }
+ 
+ export async function getCheckpointCivitaiInfo(
 diff --git a/src/lib/utils/creativeOutpaint.ts b/src/lib/utils/creativeOutpaint.ts
 new file mode 100644
 index 0000000..07c057d
@@ -5147,4 +6294,81 @@ index 0000000..8882928
 +  }
 +
 +  throw new Error("目前選擇的模型沒有已串接的 08 參考工作流；多圖角色＋服裝請使用 Qwen Image Edit Plus");
++}
+diff --git a/src/lib/utils/keyedRequestQueue.ts b/src/lib/utils/keyedRequestQueue.ts
+new file mode 100644
+index 0000000..dd465d5
+--- /dev/null
++++ b/src/lib/utils/keyedRequestQueue.ts
+@@ -0,0 +1,71 @@
++/** A bounded queue shared by a view's local metadata, remote metadata and image requests.
++ * Invalidating an active key makes its result stale; a later enqueue runs only
++ * after that old request settles, so API-level in-flight deduplication stays safe.
++ */
++export function createKeyedRequestQueue(options: {
++  concurrency: number;
++  isNeeded: (key: string) => boolean;
++  run: (key: string, isCurrent: () => boolean) => Promise<void>;
++  onError?: (key: string, error: unknown) => void;
++}) {
++  let pending: string[] = [];
++  const active = new Map<string, number>();
++  const revisions = new Map<string, number>();
++  let stopped = false;
++  const limit = Math.max(1, Math.floor(options.concurrency));
++  const revision = (key: string) => revisions.get(key) ?? 0;
++
++  function drain() {
++    if (stopped) return;
++    pending = pending.filter(options.isNeeded);
++    while (active.size < limit) {
++      const index = pending.findIndex((key) => !active.has(key));
++      if (index < 0) return;
++      const key = pending.splice(index, 1)[0];
++      const startedAt = revision(key);
++      active.set(key, startedAt);
++      const isCurrent = () => !stopped && revision(key) === startedAt;
++      void Promise.resolve()
++        .then(() => {
++          if (isCurrent() && options.isNeeded(key)) return options.run(key, isCurrent);
++        })
++        .catch((error) => options.onError?.(key, error))
++        .finally(() => {
++          active.delete(key);
++          drain();
++        });
++    }
++  }
++
++  function enqueue(key: string, priority = false) {
++    if (stopped || !options.isNeeded(key)) return;
++    if (active.has(key) && active.get(key) === revision(key)) return;
++    const index = pending.indexOf(key);
++    if (index >= 0) {
++      if (!priority) return;
++      pending.splice(index, 1);
++    }
++    if (priority) pending.unshift(key);
++    else pending.push(key);
++    drain();
++  }
++
++  function invalidate(key: string) {
++    revisions.set(key, revision(key) + 1);
++    pending = pending.filter((entry) => entry !== key);
++  }
++
++  return {
++    enqueue,
++    invalidate,
++    retry(key: string, priority = false) {
++      invalidate(key);
++      enqueue(key, priority);
++    },
++    prune: drain,
++    stop() {
++      stopped = true;
++      pending = [];
++    },
++  };
 +}

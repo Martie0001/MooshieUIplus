@@ -32,7 +32,7 @@ $payload = Join-Path $root "payload\comfyui-desktop.exe"
 $settingsFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\manager-settings.json"
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
-$managerVersion = "0.3.10"
+$managerVersion = "0.4.0"
 if ($Action) {
   if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) { throw "找不到 MooshieUI 主程式。" }
   if ($Action -in @("Check","Update")) {
@@ -138,7 +138,7 @@ Add-Type -AssemblyName System.Windows.Forms
        </GridViewColumn>
        <GridViewColumn Header="模組名稱" Width="165" DisplayMemberBinding="{Binding Name}"/>
        <GridViewColumn Header="安裝" Width="95" DisplayMemberBinding="{Binding Installed}"/>
-       <GridViewColumn Header="模組版次" Width="95" DisplayMemberBinding="{Binding ModuleVersion}"/>
+       <GridViewColumn Header="套件版次" Width="95" DisplayMemberBinding="{Binding ModuleVersion}"/>
        <GridViewColumn Header="整合包版次" Width="135" DisplayMemberBinding="{Binding Latest}"/>
        <GridViewColumn Header="說明" Width="260" DisplayMemberBinding="{Binding Description}"/>
       </GridView></ListView.View>
@@ -200,15 +200,15 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.11`n保留右側固定 LoRA 模型瀏覽區、TAG 與提示詞工具；Creative Tools 功能不完全（待開發）。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.13`nCreative Tools 五項工具已改善；完整操作及生圖尚待驗收，部分功能需另備模型。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
 foreach ($item in @(
-  @("LoRA Manager","1.5.0","LoRA 多重分類、服裝與資料夾篩選"),
+  @("LoRA Manager","1.5.1","LoRA 多重分類、服裝與資料夾篩選、本地封面載入"),
   @("TAG Manager","1.0.1","中英 TAG 對照與提示"),
-  @("Prompt Generator","1.1.2","提示詞與翻譯模型雙向同步、自訂 Ollama 模型與測試；需另裝 Ollama"),
-  @("Creative Tools","0.5.0","功能不完全（待開發）")
+  @("Prompt Generator","1.2.0","提示詞套用、追加、還原及近期紀錄；AI 功能需另裝 Ollama"),
+  @("Creative Tools","0.6.0","參考、擴圖、姿勢、後製、漫畫；完整操作待驗收")
 )) {
   $row = $table.NewRow()
   $row["Name"]=$item[0];$row["ModuleVersion"]=$item[1];$row["Description"]=$item[2]

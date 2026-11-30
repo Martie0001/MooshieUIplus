@@ -4,11 +4,29 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.3.10`（整合 MooshieUI 2.4.13）；實際公開發布狀態以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.3.10 適配 `2.4.13`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.4.0`（整合 MooshieUI 2.4.13）；實際公開發布狀態以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.4.0 適配 `2.4.13`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.4.0] — 2026-11-30（MooshieUI 2.4.13）
+
+### 新增與改善
+- Creative Tools 0.6.0：08 參考用途與依賴提示；11 擴圖方向、比例、尺寸預覽、羽化遮罩；22 全身骨架、預設、微調、多人及照片辨識；31 放大、臉修及組合處理；40 漫畫版型、圖片、對話框、草稿與匯出。五項工具使用簡潔中文導覽、基本及進階設定。
+- Module Manager 0.4.0：校正套件資訊與顯示版號；原安裝、下載快取、更新、備份及還原機制保留。其他三個模組版號不變。
+
+### 修復
+- 參考圖依賴檢查不將 DINOv3 ViT-H 誤認為 CLIP ViT-H；缺少必要節點或權重時給出提示，不由 Creative Tools 自動下載。
+- 完整 2.4.13 整合補丁與版本專用 Creative Tools 差異補丁同步。
+
+### 實際驗證
+- Svelte 型別檢查 0 errors／96 warnings；最後 TypeScript 單檔修正檢查成功。隔離元件五項測試 5/5、參考邏輯 8/8、姿勢邏輯 10/10 通過。
+- Tauri production build exit 0、7 warnings，EXE 版本 2.4.13，105326080 bytes，SHA256 EF473D80A0E13C91EEFBD14BD9B3ED312F0E9C059130B0306C2330DB0B8A0CB7。隔離 Windows 啟動、主視窗建立及正常退出已實測；未執行桌面完整互動或端到端生圖。
+
+### 已知問題
+- AnimaRefAdapter／LoRA、IPAdapter Plus／CLIP ViT-H 及 SeedVR2 專用權重缺件；未下載模型。Qwen 參考效果、擴圖接縫與姿勢品質留待使用者驗收。桌面操作工具 DACL 權限阻礙已記錄，未修改權限。
+- 本版本發布標籤為 `v0.4.0-mooshieui-2.4.13`；本機正式部署、跨機安裝與完整生圖仍未驗收，不宣稱通過。
 
 ## [0.3.10] — 2026-11-29（整合 MooshieUI 2.4.13）
 
