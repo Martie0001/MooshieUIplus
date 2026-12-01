@@ -4,11 +4,31 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本紀錄最新版本為 `0.4.1`（整合 MooshieUI 2.4.16）；實際公開發布狀態以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.4.1 適配 `2.4.16`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.0`（MooshieUI 2.4.16）；此前 GitHub 正式發行為 `0.4.1`，最新公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.0 適配 `2.4.16`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.5.0] — 2026-12-01（MooshieUI 2.4.16）
+
+### 新增
+- Creative Tools 1.0.0：整合本地去背／遮罩、圖片多圖層合成、漫畫與色彩後製，提供各工具的多份命名作品保存、修改、另存、更名、載入與刪除。
+- 姿勢收藏及套用、排序與用途指定的多圖參考、本地亮度／對比／飽和度／色溫／銳化與透明 PNG 處理；跨工具傳遞保留原可編輯內容。
+- 舊版去背、合成及漫畫單份草稿保留載入入口，使用者可另存為新作品；不移動或覆寫模型及私人資料。
+
+### 修復與整合
+- 重用既有 2.4.16 Tauri 及 ComfyUI 節點資產，整合 1.0.0 來源及版本化完整補丁；Windows Module Manager 更新為 0.5.0。
+- 不新增必要模型，已安裝權重才能啟用相應 AI 功能；資料庫作品保存在同一裝置的應用來源，不提供跨機同步。
+
+### 實際驗證
+- 本地前端生產建置與型別檢查成功（0 errors）；Tauri release optimized 建置完成、無 dev cfg，EXE ProductVersion 2.4.16。
+- Creative Tools 1.0.0 隔離功能實測 3/3：色彩作品保存／另存／載入／更名／刪除，去背／合成的可編輯資料保存載入，漫畫 PNG 傳遞至合成。測試使用真正 Svelte／Chromium IndexedDB／Canvas，模型與來源介面由受控 adapter 提供。
+- 正式本機安裝完成，安裝器 exit 0；安裝後 EXE SHA256：`2BFA16B95478C629CDF46D35AA86202933850569C171FA7048AC83005B081D7F`，與正式 Tauri 候選一致，前版 EXE 已由安裝器備份。Windows UI Automation 讀取到 335 個視窗介面節點，生成畫面與 Creative Tools 去背／漫畫／合成入口可見，沒有連線拒絕或節點缺失提示；驗收啟動的程式及子程序已結束。ComfyUI `/object_info` 28/28 必要節點已載入，佇列執行 0、等待 0；B 安裝器 `-VerifyOnly` 與 Manager 0.5.0 `--check` 均 exit 0。
+
+### 已知問題
+- 選用 AnimaRefAdapter／IPAdapter／SeedVR2 節點、專用模型與權重可能缺少，未擅自下載。
+- 完整模型生圖品質、跨機乾淨安裝及所有 Creative Tools 介面逐項操作尚未全面驗證，不將隔離測試視為全部驗收。
 
 ## [0.4.1] — 2026-11-30（MooshieUI 2.4.16）
 
@@ -19,12 +39,11 @@
 
 ### 實際驗證
 - Vite production build exit 0；i18n parity、portal check、Svelte type check 均 exit 0。上游 Guardrails 方式 bundled logic tests 40/40 通過，包含 Prompt／LoRA queue、Deep Link、Genericise 與 Precise Reference。
-- Rust server-mode `cargo check --no-default-features --features server` 完成，13 warnings、無 error。Tauri production release build 完成（`release` optimized，10m43s），build log 中 `cargo:rustc-cfg=dev` 命中 0；正式 EXE ProductVersion／FileVersion 2.4.16，103,815,168 bytes，SHA256 `D922101F11B265C4E13701E7E480BE866709E0D4CCE3318382F5A8D7686795B4`。
-- 本機正式部署完成：Manager 0.4.1.0 `--check` exit 0；`mooshieui://` 已寫入 HKCU 並指向正式 EXE；ComfyUI `/object_info` 28/28 必要節點全部載入，queue running/pending 皆為 0。實際 MooshieUI 視窗已啟動並顯示 v2.4.16，Windows UI Automation 讀取 332 個介面節點，未發現 `ERR_CONNECTION_REFUSED`、`Failed to start ComfyUI` 或 required nodes 缺失訊息。
+- Rust server-mode `cargo check --no-default-features --features server` 完成，13 warnings、無 error。Tauri production release build 完成（`release` optimized，10m43s），build log 中 `cargo:rustc-cfg=dev` 命中 0；候選 EXE ProductVersion／FileVersion 2.4.16，103,815,168 bytes，SHA256 `D922101F11B265C4E13701E7E480BE866709E0D4CCE3318382F5A8D7686795B4`。候選 EXE 尚未部署或啟動，不宣稱 Windows GUI 啟動驗收通過。
 
 ### 已知問題
-- 外部程式實際點擊 `mooshieui://` 的端到端行為與 registry 還原尚未另做破壞性驗收；完整桌面互動、端到端生圖與跨機乾淨安裝仍未全面驗收。
-- 選用 AnimaRefAdapter／IPAdapter／SeedVR2 模型未下載；本版本不附這些選用權重。
+- 本候選尚未部署、未發布 GitHub；Windows Deep Link 的實際 registry 寫入／還原與外部 `mooshieui://` 點擊行為留待候選安裝驗收。
+- 完整桌面互動、端到端生圖與跨機乾淨安裝仍未驗收；選用 AnimaRefAdapter／IPAdapter／SeedVR2 模型未下載。
 
 ## [0.4.0] — 2026-11-30（MooshieUI 2.4.13）
 
