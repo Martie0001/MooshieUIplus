@@ -98,13 +98,13 @@
   let comicEditor = $state<CreativeComicEditor>();
   let handoffError = $state("");
   let handledAssetId = 0;
-  const segmentationModels = $derived(models.ultralyticsModels.filter(name => /seg/i.test(name)));
+  const segmentationModels = $derived(models.targetIsRemote ? [] : models.ultralyticsModels.filter(name => /seg/i.test(name)));
   let cutoutNodeReady = $state<boolean | null>(null);
   $effect(() => {
     void dependencyRevision;
     void models.cacheScope;
     cutoutNodeReady = null;
-    if (!visible || selected !== "cutout" || !models.inventoryReady || !segmentationModels.length) return;
+    if (!visible || selected !== "cutout" || models.targetIsRemote || !models.inventoryReady || !segmentationModels.length) return;
     let cancelled = false;
     void checkNodeAvailable("MooshieFaceDetect").then(ready => {
       if (!cancelled) cutoutNodeReady = ready;

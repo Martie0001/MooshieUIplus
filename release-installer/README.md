@@ -1,6 +1,6 @@
-# MooshieUIplus v0.5.0｜Windows 模組管理器（MooshieUI 2.4.16）
+# MooshieUIplus v0.5.1｜Windows 模組管理器（MooshieUI 2.4.19）
 
-本次整合 **Creative Tools 1.0.0** 與 MooshieUI 2.4.16；其他模組維持 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0。管理器版本為 0.5.0，沿用 GitHub 差異更新、Windows `mooshieui://` Deep Link、備份及還原。
+本版僅相容性升版至 MooshieUI 2.4.19，保留 **Creative Tools 1.0.0**；其他模組維持 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0。管理器版本為 0.5.1，沿用 GitHub 差異更新、Windows `mooshieui://` Deep Link、備份及還原。
 
 ## 使用方式
 
@@ -10,9 +10,11 @@ Windows 10／11、.NET Framework 4.x／WPF、PowerShell 5.1、WebView2 必須可
 
 ## 本次限制
 
-- Creative Tools 1.0.0 包含參考圖、擴圖、姿勢收藏、漫畫、去背、合成、色彩後製及多份可編輯作品草稿；本地功能測試通過。完整模型生圖效果與跨機安裝仍未全面驗收。
-- AnimaRefAdapter、IPAdapter Plus、相容 CLIP ViT-H／Adapter 權重及 SeedVR2 選用模型仍有缺件；本候選不附私人模型，不下載。
-- 2.4.16 的 28 個必要 ComfyUI 節點與配套節點資源成套封裝；啟動器按 manifest 和實際節點載入狀態判斷，不以 HTTP 200 取代。
+- 本機正式安裝及基本 GUI／ComfyUI 驗收已完成。遠端 GPU 使用上游原生 LoRA 選擇器；本地自訂 LoRA metadata 與 Creative Tools AI 操作不套用遠端 worker。遠端實際行為未驗證。
+
+- Creative Tools 1.0.0 包含參考圖、擴圖、姿勢收藏、漫畫、去背、合成、色彩後製及多份可編輯作品草稿；前版本地功能測試通過；本版前端與 LoRA／Prompt 回歸 8/8 通過；本機正式 GUI UIA 506 個介面元素，ComfyUI 28/28 必要節點實際載入。完整模型生圖效果與跨機安裝仍未全面驗收。
+- AnimaRefAdapter、IPAdapter Plus、相容 CLIP ViT-H／Adapter 權重及 SeedVR2 選用模型仍有缺件；本版不附私人模型，未下載選用模型。
+- 2.4.19 的 28 個必要 ComfyUI 節點與配套節點資源成套封裝；啟動器按 manifest 和實際節點載入狀態判斷，不以 HTTP 200 取代。
 - 保留原有安裝／還原相容範圍及使用者設定、模型、LoRA、圖片、Profile。私有 TAG 詞庫不隨包附帶；第三方授權詳見 NOTICE.md。
 - 四個模組共用 EXE，並非熱插拔外掛。完整生圖與跨機安裝未全面驗收。
 

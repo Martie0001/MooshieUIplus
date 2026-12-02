@@ -4,11 +4,28 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.0`（MooshieUI 2.4.16）；此前 GitHub 正式發行為 `0.4.1`，最新公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.0 適配 `2.4.16`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.1`（MooshieUI 2.4.19）；此前正式發行為 `0.5.0`，最新公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.1 適配 `2.4.19`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.5.1] — 2026-12-02（MooshieUI 2.4.19）
+
+### 升版與相容
+- 上游 2.4.16 → 2.4.19，四模組維持原版次；不新增模組功能。
+- 保留上游遠端 GPU 路由；遠端採上游 LoRA 選擇器，本地自訂封面、分類、metadata 與關鍵詞不套用到遠端清單。Creative Tools AI 處理限制本地 ComfyUI，手動工具與作品管理保留；參考圖綁定上傳／送出時的 worker，避免跨 worker 混用。
+- Module Manager 0.5.1 支援 2.4.16／17／18 → 2.4.19，A 版完整補丁與 B 版新版節點資源成套。
+
+### 實際驗證
+- 前端 Vite、i18n 及 portal 檢查通過；Svelte 0 errors／96 warnings；LoRA 佇列與 Prompt Workflow 回歸 8/8。
+- Tauri optimized release 建置成功（7 Rust warnings），release build output 無 dev cfg；EXE ProductVersion 2.4.19、107,512,320 bytes。SHA256：8F191F39BC1926F817D99CB4B773D9AB6E6E68A98E13003158D45B1D5D70FB6F。
+- A／B／Manager ZIP 逐檔雜湊與更新 JSON 一致性核對通過，B 安裝器 VerifyOnly、Manager --check 均 exit 0。正式安裝器 exit 0，2.4.19 EXE 雜湊與候選一致，0.5.0 主程式及管理器均已備份。
+- 實際 ComfyUI /object_info 28/28 必要節點載入，安裝節點檔案雜湊一致，佇列執行 0／等待 0。Windows UIA 506 個介面元素，生成／提示詞／漫畫／去背／合成入口可見，未發現連線拒絕或必要節點缺失提示。驗收啟動的程序已全部回收。
+
+### 已知問題
+- 完整生圖品質、實際遠端 worker 行為、跨機安裝尚未驗證；選用模型未下載。
+- TAG 第三方資料再散布授權限制仍適用。
 
 ## [0.5.0] — 2026-12-01（MooshieUI 2.4.16）
 

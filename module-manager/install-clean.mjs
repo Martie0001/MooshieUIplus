@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const supported = ["2.3.51", "2.4.0", "2.4.4", "2.4.11", "2.4.13", "2.4.16"];
+const supported = ["2.3.51", "2.4.0", "2.4.4", "2.4.11", "2.4.13", "2.4.16", "2.4.19"];
 if (!process.argv[2]) {
   throw new Error("Usage: node module-manager/install-clean.mjs <matching MooshieUI source path>. Supported: " + supported.join(", "));
 }

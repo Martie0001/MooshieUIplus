@@ -3,8 +3,8 @@
   "name": "Creative Tools",
   "version": "1.0.0",
   "releasedVersion": "1.0.0",
-  "status": "local-exe-candidate",
+  "status": "released",
   "integrationSource": "dev/mooshieui-2.4.16",
   "patch": "creative-v2.4.16-100.patch",
-  "description": "Creative Tools 1.0.0 local candidate: named editable multi-project drafts in cutout, composite, comic and color adjustment, legacy draft access, cross-tool rendered PNG handoff. Release EXE built; native desktop and real ComfyUI generation not verified; not deployed or published."
+  "description": "Creative Tools 1.0.0 released with MooshieUIplus 0.5.0: named editable multi-project drafts in cutout, composite, comic and color adjustment, legacy draft access, cross-tool rendered PNG handoff. Release EXE built and deployed; native desktop startup and required ComfyUI nodes verified; published on GitHub. Full real-model generation quality and cross-machine installation not comprehensively verified."
 }

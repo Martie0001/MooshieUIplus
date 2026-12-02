@@ -225,7 +225,7 @@ function Overwrite-Modules([string]$id) {
     Write-Host "全新官方原始碼：套用 MooshieUI $sourceVersion 對應的整合補丁。"
     & node (Join-Path $root "module-manager\install-clean.mjs") $source
     if ($LASTEXITCODE -ne 0) { throw "乾淨安裝失敗，已停止建置與覆蓋。" }
-  } elseif ($sourceVersion -in @("2.4.13","2.4.16")) {
+  } elseif ($sourceVersion -in @("2.4.13","2.4.16","2.4.19")) {
     # Historical per-module installers target earlier upstream versions.
     # Newer integrated sources must exactly match their version-specific full patch;
     # never run those old installers over updated upstream code.
