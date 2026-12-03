@@ -363,7 +363,10 @@ export class CreativeToolsController {
     }
   };
 
-  async applyReference(settings: ReferenceSettings): Promise<void> {
+  async applyReference(
+    settings: ReferenceSettings,
+    targetTab: "new" | "current" = "new",
+  ): Promise<void> {
     if (this.busy || this.referenceUploading) return;
     if (!this.localBackend || !generation.checkpoint) {
       this.error = "請先選擇本地 ComfyUI 模型";
@@ -373,7 +376,7 @@ export class CreativeToolsController {
     const handoffCheckpoint = generation.checkpoint;
     const handoffFamily = generation.modelFamily;
     const handoffWorker = generation.targetWorker;
-    const openHandoffTab = () => {
+    const prepareHandoffTab = () => {
       if (
         !this.localBackend ||
         generation.targetWorker !== handoffWorker ||
@@ -383,7 +386,7 @@ export class CreativeToolsController {
       ) {
         throw new Error("目前工作分頁或模型已變更，請重新確認參考配置。");
       }
-      generationTabs.newTab();
+      if (targetTab === "new") generationTabs.newTab();
     };
     const names = {
       character: this.references.character?.name ?? null,
@@ -400,7 +403,7 @@ export class CreativeToolsController {
         throw new Error("目標 GPU 已變更，請重新選擇參考圖片。");
       }
       if (plan.route === "qwen_edit") {
-        openHandoffTab();
+        prepareHandoffTab();
         const previousMode = generation.mode;
         const previousModePrompt = generation.positivePrompt;
         generation.mode = "image_edit";
@@ -431,9 +434,11 @@ export class CreativeToolsController {
             "Anima 風格轉換需要 Untwisting RoPE 與 ImageScaleToTotalPixelsX 節點，尚未確認可用",
           );
         }
-        openHandoffTab();
-        generation.mode = "txt2img";
-        await tick();
+        prepareHandoffTab();
+        if (targetTab === "new" || generation.mode !== "txt2img") {
+          generation.mode = "txt2img";
+          await tick();
+        }
         generation.styleReferenceImage = primary.name;
         generation.styleTransferLowScaleEnd = 1 + settings.style.strength / 200;
         generation.styleTransferEnabled = true;
@@ -468,9 +473,15 @@ export class CreativeToolsController {
           );
           if (!adapter.ready) throw new Error(adapter.message);
         }
-        openHandoffTab();
-        generation.mode = "txt2img";
-        await tick();
+        prepareHandoffTab();
+        if (
+          targetTab === "new" ||
+          generation.mode === "video" ||
+          generation.mode === "image_edit"
+        ) {
+          generation.mode = "txt2img";
+          await tick();
+        }
         generation.styleRefImage = primary.name;
         generation.styleRefImage2 = null;
         generation.styleRefEnabled = true;
@@ -487,8 +498,12 @@ export class CreativeToolsController {
       }
       generation.saveSettings();
       this.open = false;
+      const targetLabel = targetTab === "current" ? "目前生圖分頁" : "新的生圖分頁";
       gallery.showToast(
-        "08 參考圖片已帶入新的生圖分頁；原工作分頁保留，確認設定後按「生成」。",
+        `08 參考圖片已帶入${targetLabel}；` +
+          (targetTab === "current"
+            ? "已保留原提示詞及姿勢設定，確認後按「生成」。"
+            : "原工作分頁保留，確認設定後按「生成」。"),
         "success",
       );
     } catch (e) {
@@ -675,6 +690,7 @@ export class CreativeToolsController {
     denoise: number,
     feather: number,
     layout?: OutpaintLayout,
+    prompt = "",
   ): Promise<void> {
     if ((!this.source && !this.localBytes) || this.busy || this.sourceLoading) return;
     if (!this.outpaintBytes || !this.sourceSize) {
@@ -685,6 +701,7 @@ export class CreativeToolsController {
     this.error = null;
     try {
       const params = this.buildImageParams({ mode: "inpainting", denoise });
+      if (prompt.trim()) params.positive_prompt = prompt.trim();
       const prepared = await prepareOutpaint(
         this.outpaintBytes,
         direction,
@@ -838,7 +855,11 @@ export class CreativeToolsController {
     }
   };
 
-  applyPose = async (bytes: number[], strength = 1): Promise<void> => {
+  applyPose = async (
+    bytes: number[],
+    strength = 1,
+    targetTab: "new" | "current" = "new",
+  ): Promise<void> => {
     if (this.busy) return;
     this.error = null;
     const family = generation.modelFamily;
@@ -889,9 +910,14 @@ export class CreativeToolsController {
       ) {
         throw new Error("目前工作分頁或模型已變更，請重新確認姿勢配置。");
       }
-      generationTabs.newTab();
-      generation.mode = "txt2img";
-      await tick();
+      if (targetTab === "new") {
+        generationTabs.newTab();
+        generation.mode = "txt2img";
+        await tick();
+      } else if (generation.mode === "video" || generation.mode === "image_edit") {
+        generation.mode = "txt2img";
+        await tick();
+      }
       generation.controlnetMode = "custom";
       generation.controlnetPreset = null;
       generation.controlnetModel = entry.filename;
@@ -907,10 +933,11 @@ export class CreativeToolsController {
       generation.styleTransferEnabled = false;
       generation.saveSettings();
       this.open = false;
+      const targetLabel = targetTab === "current" ? "目前分頁" : "新分頁";
       gallery.showToast(
         family === "anima"
-          ? "22 骨架已交給新分頁的 Anima LLLite Pose；確認後按生成。"
-          : "22 骨架已交給新分頁的原生 ControlNet；確認設定後按生成。",
+          ? `22 骨架已套用至${targetLabel}的 Anima LLLite Pose；確認後按生成。`
+          : `22 骨架已套用至${targetLabel}的原生 ControlNet；確認設定後按生成。`,
         "success",
       );
     } catch (error) {

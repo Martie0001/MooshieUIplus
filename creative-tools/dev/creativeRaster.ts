@@ -12,10 +12,21 @@ export const CREATIVE_RASTER_TARGETS = [
   { id: "comic", label: "漫畫" },
 ] as const;
 export type CreativeInpaint = (image: Blob, mask: Blob, denoise: number, prompt: string) => Promise<void>;
+export const CREATIVE_BLEND_MODES = [
+  { id: "source-over", label: "正常" },
+  { id: "multiply", label: "色彩增值 (Multiply)" },
+  { id: "screen", label: "濾色 (Screen)" },
+  { id: "overlay", label: "覆蓋 (Overlay)" },
+  { id: "darken", label: "變暗 (Darken)" },
+  { id: "lighten", label: "變亮 (Lighten)" },
+  { id: "soft-light", label: "柔光 (Soft Light)" },
+] as const;
+export type CreativeBlendMode = (typeof CREATIVE_BLEND_MODES)[number]["id"];
 export type CreativeLayer = {
   id: number; asset: CreativeAsset; image: HTMLCanvasElement;
   x: number; y: number; scale: number; angle: number;
   opacity: number; visible: boolean; locked: boolean;
+  flipX?: boolean; flipY?: boolean; blendMode?: CreativeBlendMode;
 };
 
 export const MAX_CREATIVE_PIXELS = 2048 * 2048;
@@ -163,9 +174,10 @@ export function drawLayer(ctx: CanvasRenderingContext2D, layer: CreativeLayer) {
   if (!layer.visible || layer.opacity <= 0) return;
   ctx.save();
   ctx.globalAlpha = layer.opacity;
+  ctx.globalCompositeOperation = layer.blendMode ?? "source-over";
   ctx.translate(layer.x, layer.y);
   ctx.rotate(layer.angle * Math.PI / 180);
-  ctx.scale(layer.scale, layer.scale);
+  ctx.scale(layer.scale * (layer.flipX ? -1 : 1), layer.scale * (layer.flipY ? -1 : 1));
   ctx.drawImage(layer.image, -layer.image.width / 2, -layer.image.height / 2);
   ctx.restore();
 }
@@ -180,16 +192,43 @@ export function drawComposition(target: HTMLCanvasElement, layers: CreativeLayer
 export function layerContains(layer: CreativeLayer, x: number, y: number) {
   if (!layer.visible || layer.opacity <= 0) return false;
   const a = -layer.angle * Math.PI / 180, dx = x - layer.x, dy = y - layer.y;
-  const lx = (dx * Math.cos(a) - dy * Math.sin(a)) / layer.scale;
-  const ly = (dx * Math.sin(a) + dy * Math.cos(a)) / layer.scale;
+  const sx = layer.scale * (layer.flipX ? -1 : 1);
+  const sy = layer.scale * (layer.flipY ? -1 : 1);
+  const lx = (dx * Math.cos(a) - dy * Math.sin(a)) / sx;
+  const ly = (dx * Math.sin(a) + dy * Math.cos(a)) / sy;
   const px = Math.floor(lx + layer.image.width / 2), py = Math.floor(ly + layer.image.height / 2);
   if (px < 0 || py < 0 || px >= layer.image.width || py >= layer.image.height) return false;
   return context(layer.image).getImageData(px, py, 1, 1).data[3] > 8;
 }
 
+export function layerTransformHandles(
+  layer: Pick<CreativeLayer, "x" | "y" | "scale" | "angle"> & { image: { width: number; height: number } },
+  rotateOffset: number,
+) {
+  const hw = (layer.image.width * layer.scale) / 2;
+  const hh = (layer.image.height * layer.scale) / 2;
+  const rad = (layer.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const toCanvas = (lx: number, ly: number) => ({
+    x: layer.x + lx * cos - ly * sin,
+    y: layer.y + lx * sin + ly * cos,
+  });
+  return {
+    corners: [
+      { id: "nw" as const, ...toCanvas(-hw, -hh) },
+      { id: "ne" as const, ...toCanvas(hw, -hh) },
+      { id: "sw" as const, ...toCanvas(-hw, hh) },
+      { id: "se" as const, ...toCanvas(hw, hh) },
+    ],
+    topCenter: toCanvas(0, -hh),
+    rotate: toCanvas(0, -hh - rotateOffset),
+  };
+}
+
 export function compositionFusionMask(width: number, height: number, layer: CreativeLayer, radius: number, full: boolean) {
   const alpha = raster(width, height);
-  drawLayer(context(alpha), { ...layer, opacity: 1 });
+  drawLayer(context(alpha), { ...layer, opacity: 1, blendMode: "source-over" });
   const pixels = Uint8Array.from(alphaPixels(alpha), a => a > 12 ? 255 : 0);
   if (!pixels.some(Boolean)) throw new Error("選取圖層在畫布中沒有可融合的像素");
   const expanded = filterAlpha(pixels, width, height, radius, "expand");

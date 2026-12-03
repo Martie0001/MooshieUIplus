@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import {
     createPosePerson, parseOpenPoseJson, renderPosePng, fitPosePerson, translatePosePerson, scalePosePerson, serializePoseDraft, hasVisiblePose, POSE_LIMBS, POSE_JOINT_LABELS,
-    parsePoseFavorites, fitFavoritePose, POSE_FAVORITES_KEY, MAX_POSE_FAVORITES,
+    parsePoseFavorites, fitFavoritePose, movePoseJoint, mirrorPosePerson, mergePoseFavorites, POSE_FAVORITES_KEY, MAX_POSE_FAVORITES,
     type PosePerson, type PosePreset, type PoseFavorite,
   } from "../../utils/creativePose.js";
 
@@ -12,6 +12,7 @@
     sourceUrl?: string | null;
     sourceSize?: { width: number; height: number } | null;
     busy?: boolean;
+    shown?: boolean;
     canApply: boolean;
     availability?: string | null;
     canDetect: boolean;
@@ -19,11 +20,11 @@
     onPickImage: () => void;
     onLocalImage: (file: File) => void;
     onDetect: () => Promise<string>;
-    onApply: (bytes: number[], strength: number) => Promise<void>;
+    onApply: (bytes: number[], strength: number, targetTab?: "new" | "current") => Promise<void>;
   }
 
   let {
-    width, height, sourceUrl = null, sourceSize = null, busy = false, canApply, availability = null,
+    width, height, sourceUrl = null, sourceSize = null, busy = false, shown = true, canApply, availability = null,
     canDetect, detectAvailability = null, onPickImage, onLocalImage, onDetect, onApply,
   }: Props = $props();
   let people = $state<PosePerson[]>([untrack(() => createPosePerson(1, 0.5, 0.53, "standing", width / height))]);
@@ -42,6 +43,8 @@
   let drag = $state<{ personId: number; jointIndex: number; recorded: boolean } | null>(null);
   let nextId = 2;
   let strength = $state(1);
+  let fkEnabled = $state(true);
+  let targetTab = $state<"new" | "current">("new");
   let favorites = $state<PoseFavorite[]>([]);
   let favoriteName = $state("");
   let favoriteCategory = $state("未分類");
@@ -122,8 +125,64 @@
   let future = $state<PoseSnapshot[]>([]);
   const presets: { id: PosePreset; label: string }[] = [
     { id: "standing", label: "站立" }, { id: "arms_up", label: "舉手" },
-    { id: "walking", label: "走路" }, { id: "sitting", label: "坐姿" }, { id: "kneeling", label: "跪姿" },
+    { id: "walking", label: "走路" }, { id: "sitting", label: "坐姿" },
+    { id: "kneeling", label: "跪姿" }, { id: "wave", label: "揮手" },
+    { id: "looking_back", label: "回眸" }, { id: "running", label: "奔跑" },
   ];
+
+  $effect(() => {
+    if (!shown) return;
+    function isEditableTarget(target: EventTarget | null) {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  function exportFavorites() {
+    refreshFavorites();
+    if (!favorites.length) { favoriteError = "尚無可匯出的姿勢收藏。"; return; }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(favorites, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mooshie-pose-favorites.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message = `已匯出 ${favorites.length} 筆姿勢收藏。`;
+  }
+
+  async function importFavorites(file: File) {
+    if (locked) return;
+    favoriteError = "";
+    try {
+      const incoming = parsePoseFavorites(await file.text());
+      let stats = { added: 0, skipped: 0 };
+      if (writeFavorites(items => {
+        const res = mergePoseFavorites(items, incoming);
+        stats = { added: res.added, skipped: res.skipped };
+        return res.merged;
+      })) {
+        message = `已匯入 ${stats.added} 筆姿勢收藏` + (stats.skipped ? `（略過 ${stats.skipped} 筆重複或超限）` : "。");
+      }
+    } catch (error) {
+      favoriteError = "匯入收藏失敗：" + (error instanceof Error ? error.message : String(error));
+    }
+  }
   function snapshot(): PoseSnapshot {
     return { people: people.map(person => ({ ...person, joints: person.joints.map(joint => ({ ...joint })) })), activeId, nextId };
   }
@@ -219,6 +278,13 @@
     message = "已將選取人物等比例置中。若照片未拍到全身，請先補點並手動調整。";
   }
 
+  function mirrorPerson() {
+    if (locked || !activePerson || activePerson.locked) return;
+    remember();
+    activePerson.joints = mirrorPosePerson(activePerson);
+    message = "已將選取人物水平鏡像翻轉。";
+  }
+
   function restoreMissingJoints() {
     const current = activePerson;
     if (locked || !current || current.locked) return;
@@ -256,9 +322,7 @@
     if (!person || !matrix) return;
     const local = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
     if (!drag.recorded) { remember(); drag.recorded = true; }
-    const point = person.joints[drag.jointIndex];
-    point.x = Math.max(0, Math.min(1, local.x / width));
-    point.y = Math.max(0, Math.min(1, local.y / height));
+    person.joints = movePoseJoint(person, drag.jointIndex, local.x / width, local.y / height, fkEnabled && !e.altKey);
   }
 
   function nudgeJoint(event: KeyboardEvent, personId: number, jointIndex: number) {
@@ -272,8 +336,7 @@
     const step = event.shiftKey ? 0.025 : 0.005;
     const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
     const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-    point.x = Math.max(0, Math.min(1, point.x + dx));
-    point.y = Math.max(0, Math.min(1, point.y + dy));
+    person.joints = movePoseJoint(person, jointIndex, point.x + dx, point.y + dy, fkEnabled && !event.altKey);
   }
 
   async function importJson(file: File) {
@@ -337,7 +400,7 @@
     applying = true;
     message = null;
     try {
-      await onApply(await renderPosePng(people, width, height), strength);
+      await onApply(await renderPosePng(people, width, height), strength, targetTab);
     } catch (e) {
       message = e instanceof Error ? e.message : String(e);
     } finally {
@@ -346,8 +409,8 @@
   }
 </script>
 
-<div class="space-y-3">
-  <div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(240px,290px)]">
+<div class="flex h-full min-h-0 flex-col gap-3">
+  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto pr-1 lg:grid-cols-[minmax(0,1fr)_minmax(240px,290px)]">
     <section class="min-w-0 space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-sm font-semibold">姿勢畫布</h3>
@@ -398,10 +461,16 @@
       </svg>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <label class="flex items-center gap-1"><input type="checkbox" bind:checked={referenceVisible} disabled={!sourceUrl || locked} /> 顯示參考照片</label>
-        <button class="rounded border border-neutral-600 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-40" disabled={locked || !activePerson || activePerson.locked} onclick={centerPerson}>人物置中</button>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="flex items-center gap-1"><input type="checkbox" bind:checked={referenceVisible} disabled={!sourceUrl || locked} /> 顯示參考照片</label>
+          <label class="flex items-center gap-1" title="拖曳肩膀／手肘／骨盆／膝蓋／脖子時自動帶動子關節（按住 Alt 暫時單點微調）"><input type="checkbox" bind:checked={fkEnabled} disabled={locked} /> 骨架連動 (FK)</label>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="rounded border border-neutral-600 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-40" disabled={locked || !activePerson || activePerson.locked} onclick={mirrorPerson}>水平鏡像</button>
+          <button class="rounded border border-neutral-600 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-40" disabled={locked || !activePerson || activePerson.locked} onclick={centerPerson}>人物置中</button>
+        </div>
       </div>
-      <p class="text-xs text-neutral-400">拖曳白色關節點調整姿勢，亦可用方向鍵微調。參考照片不會寫入生成用骨架。</p>
+      <p class="text-xs text-neutral-400">拖曳白色關節點調整姿勢，亦可按方向鍵微調、按 Alt 拖曳僅動單點、Ctrl+Z 復原。參考照片不會寫入生成用骨架。</p>
       <details class="rounded-lg border border-neutral-800 p-2 text-xs">
         <summary class="cursor-pointer text-neutral-300">畫布縮放與檢視</summary>
         <div class="mt-2 grid gap-2 sm:grid-cols-2">
@@ -466,6 +535,12 @@
               </div>
             {/if}
             {#if favoriteError}<p role="alert" class="text-amber-300">{favoriteError}</p>{/if}
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button class="rounded border border-neutral-700 px-2 py-1.5 hover:bg-neutral-800 disabled:opacity-40" onclick={exportFavorites} disabled={locked || !favorites.length}>匯出收藏包 JSON</button>
+              <label class="cursor-pointer rounded border border-neutral-700 px-2 py-1.5 text-center hover:bg-neutral-800">匯入收藏包 JSON
+                <input class="sr-only" type="file" accept=".json,application/json" disabled={locked} onchange={event => { const file = event.currentTarget.files?.[0]; if (file) void importFavorites(file); event.currentTarget.value = ""; }} />
+              </label>
+            </div>
             <p class="text-neutral-500">收藏保存在本機應用資料中，最多 50 筆；跨比例套用時會等比例縮放。套用後仍可復原。</p>
           </div>
         </details>
@@ -515,13 +590,14 @@
       </details>
     </div>
   </div>
-  <footer class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950 p-3">
+  <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950 p-3">
     <div class="min-w-0 flex-1 space-y-1 text-xs">
       {#if availability}<p class={canApply ? "text-neutral-400" : "text-amber-300"}>{availability}</p>{/if}
       {#if message}<p role="status" class="text-neutral-300">{message}</p>{/if}
       {#if !hasVisiblePose(people)}<p class="text-amber-300">請建立至少一個可見人體骨架。</p>{/if}
       <label class="block text-neutral-300">姿勢引導強度：{Math.round(strength * 100)}%<input class="mt-1 block max-w-48 w-full accent-indigo-500" type="range" min=".1" max="1" step=".05" bind:value={strength} disabled={locked}/></label>
-      <p class="text-neutral-500">帶入新的生圖分頁，保留原設定。手部／臉部細節受目前控制模型限制。</p>
+      <label class="flex items-center gap-1.5 text-neutral-300"><input type="checkbox" checked={targetTab === "current"} onchange={e => targetTab = e.currentTarget.checked ? "current" : "new"} disabled={locked} /> 套用到目前分頁（可與 08 參考圖並用）</label>
+      <p class="text-neutral-500">{targetTab === "current" ? "直接寫入目前工作分頁的姿勢控制設定，保留既有的提示詞與 08 參考圖。" : "帶入新的生圖分頁，保留原設定。"}手部／臉部細節受目前控制模型限制。</p>
     </div>
     <button class="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
       disabled={!canApply || locked || !hasVisiblePose(people)} onclick={apply}>{applying ? "準備中…" : "帶入生圖"}</button>

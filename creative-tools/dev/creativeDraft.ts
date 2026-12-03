@@ -1,12 +1,13 @@
-import type { CreativeAsset, CreativeLayer } from "./creativeRaster.js";
+import { CREATIVE_BLEND_MODES, type CreativeAsset, type CreativeLayer } from "./creativeRaster.js";
 
 const DB_NAME = "mooshie-creative-raster-drafts";
 const STORE = "drafts";
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+const VALID_BLEND_MODES = new Set<string>(CREATIVE_BLEND_MODES.map((m) => m.id));
 type LayerDraft = Omit<CreativeLayer, "image">;
 export type CutoutDraft = {
   version: 1; tool: "cutout"; asset: CreativeAsset;
-  brush: "keep" | "remove"; brushSize: number; radius: number;
+  brush: "keep" | "remove"; brushSize: number; brushHardness?: number; radius: number;
   view: "overlay" | "cutout" | "mask"; denoise: number; prompt: string;
 };
 export type CompositeDraft = {
@@ -77,7 +78,9 @@ export function parseCutoutDraft(raw: unknown): CutoutDraft {
   const d = raw as CutoutDraft | null;
   if (!d || d.version !== 1 || d.tool !== "cutout" || !validAsset(d.asset, true) ||
       !["keep", "remove"].includes(d.brush) || !["overlay", "cutout", "mask"].includes(d.view) ||
-      !finite(d.brushSize, 2, 200) || !finite(d.radius, 1, 64) ||
+      !finite(d.brushSize, 2, 200) ||
+      (d.brushHardness !== undefined && !finite(d.brushHardness, 0, 100)) ||
+      !finite(d.radius, 1, 64) ||
       !finite(d.denoise, 0.1, 1) || typeof d.prompt !== "string") {
     throw new Error("去背草稿格式不支援或已損壞");
   }
@@ -103,7 +106,10 @@ export function parseCompositeDraft(raw: unknown): CompositeDraft {
         !finite(l.y, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) ||
         !finite(l.scale, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ||
         !finite(l.angle, -180, 180) || !finite(l.opacity, 0, 1) ||
-        typeof l.visible !== "boolean" || typeof l.locked !== "boolean") {
+        typeof l.visible !== "boolean" || typeof l.locked !== "boolean" ||
+        (l.flipX !== undefined && typeof l.flipX !== "boolean") ||
+        (l.flipY !== undefined && typeof l.flipY !== "boolean") ||
+        (l.blendMode !== undefined && !VALID_BLEND_MODES.has(l.blendMode))) {
       throw new Error("合成圖層草稿格式不正確");
     }
     ids.add(l.id);

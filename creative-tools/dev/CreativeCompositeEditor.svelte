@@ -3,9 +3,9 @@
   import { loadCompositeDraft, parseCompositeDraft } from "../../utils/creativeDraft.js";
   import CreativeProjectManager from "./CreativeProjectManager.svelte";
   import {
-    alphaPixels, compositionFusionMask, context, drawComposition, drawCutout,
-    exportCreativePng, fitRasterSize, layerContains, loadRaster, raster, rasterBlob,
-    saveCreativeGallery, type CreativeAsset, type CreativeAssetPicker, type CreativeInpaint, type CreativeLayer,
+    alphaPixels, compositionFusionMask, context, CREATIVE_BLEND_MODES, drawComposition, drawCutout,
+    exportCreativePng, fitRasterSize, layerContains, layerTransformHandles, loadRaster, raster, rasterBlob,
+    saveCreativeGallery, type CreativeAsset, type CreativeAssetPicker, type CreativeBlendMode, type CreativeInpaint, type CreativeLayer,
     type CreativeImageSender, type CreativeImageTarget, CREATIVE_RASTER_TARGETS,
   } from "../../utils/creativeRaster.js";
 
@@ -35,7 +35,12 @@
   let blendRadius = $state(24), blendFull = $state(false);
   let frame: number | null = null;
   let disposed = false;
-  let drag: { id: number; pointer: number; dx: number; dy: number; recorded: boolean } | null = null;
+  type DragState =
+    | { mode: "move"; id: number; pointer: number; dx: number; dy: number; recorded: boolean }
+    | { mode: "scale"; id: number; pointer: number; startDist: number; origScale: number; recorded: boolean }
+    | { mode: "rotate"; id: number; pointer: number; startPointerAngle: number; origAngle: number; recorded: boolean };
+  let drag: DragState | null = null;
+  let sliderRecorded = false;
   type Snapshot = { layers: CreativeLayer[]; selectedId: number | null; width: number; height: number; transparent: boolean; background: string; customSize: boolean };
   let past = $state.raw<Snapshot[]>([]), future = $state.raw<Snapshot[]>([]);
   const active = $derived(layers.find(l => l.id === selectedId) ?? null);
@@ -43,13 +48,13 @@
   const button = "rounded border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-xs hover:bg-neutral-700 disabled:opacity-40";
 
   function snapshot(): Snapshot { return { layers: [...layers], selectedId, width, height, transparent, background, customSize }; }
-  function record() { past = [...past.slice(-5), snapshot()]; future = []; }
+  function record() { past = [...past.slice(-19), snapshot()]; future = []; }
   function restore(s: Snapshot) {
     layers = s.layers; selectedId = s.selectedId; width = s.width; height = s.height;
     requestedWidth = width; requestedHeight = height; transparent = s.transparent; background = s.background; customSize = s.customSize;
   }
-  function undo() { if (locked || !past.length) return; future = [...future.slice(-5), snapshot()]; const p = past[past.length-1]; past = past.slice(0,-1); restore(p); }
-  function redo() { if (locked || !future.length) return; past = [...past.slice(-5), snapshot()]; const p = future[future.length-1]; future = future.slice(0,-1); restore(p); }
+  function undo() { if (locked || !past.length) return; future = [...future.slice(-19), snapshot()]; const p = past[past.length-1]; past = past.slice(0,-1); restore(p); }
+  function redo() { if (locked || !future.length) return; past = [...past.slice(-19), snapshot()]; const p = future[future.length-1]; future = future.slice(0,-1); restore(p); }
 
   function draw() {
     if (!preview) return;
@@ -62,6 +67,28 @@
       ctx.strokeStyle = "#818cf8"; ctx.lineWidth = 2 * line; ctx.setLineDash([6*line,4*line]);
       const w = active.image.width*active.scale, h = active.image.height*active.scale;
       ctx.strokeRect(-w/2,-h/2,w,h); ctx.restore();
+      if (!active.locked) {
+        const handles = layerTransformHandles(active, 24 * line);
+        ctx.save();
+        ctx.strokeStyle = "#818cf8";
+        ctx.fillStyle = "#ffffff";
+        ctx.lineWidth = 2 * line;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(handles.topCenter.x, handles.topCenter.y);
+        ctx.lineTo(handles.rotate.x, handles.rotate.y);
+        ctx.stroke();
+        const box = 10 * line;
+        for (const c of handles.corners) {
+          ctx.fillRect(c.x - box / 2, c.y - box / 2, box, box);
+          ctx.strokeRect(c.x - box / 2, c.y - box / 2, box, box);
+        }
+        ctx.beginPath();
+        ctx.arc(handles.rotate.x, handles.rotate.y, 6 * line, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
   function queueDraw() { if (shown && !disposed && frame === null) frame = requestAnimationFrame(() => { frame=null; if (shown && !disposed) draw(); }); }
@@ -73,6 +100,38 @@
   $effect(() => {
     if (!shown) { releasePreview(); return; }
     if (preview && width && height) { void layers; void active; void transparent; void background; queueDraw(); }
+  });
+  $effect(() => {
+    if (!shown) return;
+    function isEditableTarget(target: EventTarget | null) {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (locked || !active || active.locked) return;
+      const step = e.shiftKey ? 10 : 1;
+      if (e.key === "ArrowLeft") { e.preventDefault(); changeActive({ x: active.x - step }); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); changeActive({ x: active.x + step }); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); changeActive({ y: active.y - step }); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); changeActive({ y: active.y + step }); }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   });
   onDestroy(() => { disposed = true; releasePreview(); });
 
@@ -131,6 +190,42 @@
     if (locked || !active || active.locked) return;
     patch(active.id,changes);
   }
+  function liveChangeActive(changes: Partial<CreativeLayer>) {
+    if (locked || !active || active.locked) return;
+    if (!sliderRecorded) {
+      record();
+      sliderRecorded = true;
+    }
+    patch(active.id, changes, false);
+  }
+  function endLiveChange() {
+    sliderRecorded = false;
+  }
+  function duplicateLayer(id: number) {
+    const layer = layers.find(l => l.id === id);
+    if (locked || !layer) return;
+    if (layers.length >= 12) { message = "最多 12 個圖層"; return; }
+    const total = layers.reduce((n, l) => n + l.image.width * l.image.height, 0) + layer.image.width * layer.image.height;
+    if (total > 32 * 1024 * 1024) { message = "圖層總像素超出 32MP，無法複製圖層"; return; }
+    const copyCanvas = raster(layer.image.width, layer.image.height);
+    context(copyCanvas).drawImage(layer.image, 0, 0);
+    record();
+    const copy: CreativeLayer = {
+      ...layer,
+      id: nextId++,
+      asset: { ...layer.asset, name: layer.asset.name + " 副本" },
+      image: copyCanvas,
+      x: Math.min(width, Math.max(0, Math.round(layer.x + 24))),
+      y: Math.min(height, Math.max(0, Math.round(layer.y + 24))),
+      locked: false,
+    };
+    const idx = layers.findIndex(l => l.id === id);
+    const next = [...layers];
+    next.splice(idx + 1, 0, copy);
+    layers = next;
+    selectedId = copy.id;
+    message = "已複製圖層：" + copy.asset.name;
+  }
   function remove(id:number) {
     const layer=layers.find(l=>l.id===id);
     if (locked || !layer || layer.locked) return;
@@ -158,19 +253,65 @@
   function startDrag(e:PointerEvent) {
     if(locked || e.button!==0 || drag) return;
     const p=pointerPosition(e);
+    if (active && active.visible && !active.locked) {
+      const line = Math.max(1, width / Math.max(1, preview?.clientWidth || Math.min(width, 800)));
+      const hitR = 14 * line;
+      const handles = layerTransformHandles(active, 24 * line);
+      if (Math.hypot(p.x - handles.rotate.x, p.y - handles.rotate.y) <= hitR) {
+        e.preventDefault();
+        drag = {
+          mode: "rotate",
+          id: active.id,
+          pointer: e.pointerId,
+          startPointerAngle: Math.atan2(p.y - active.y, p.x - active.x) * 180 / Math.PI,
+          origAngle: active.angle,
+          recorded: false,
+        };
+        preview?.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (handles.corners.some(c => Math.hypot(p.x - c.x, p.y - c.y) <= hitR)) {
+        e.preventDefault();
+        drag = {
+          mode: "scale",
+          id: active.id,
+          pointer: e.pointerId,
+          startDist: Math.max(8, Math.hypot(p.x - active.x, p.y - active.y)),
+          origScale: active.scale,
+          recorded: false,
+        };
+        preview?.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     const layer=[...layers].reverse().find(l=>layerContains(l,p.x,p.y));
     if(!layer) return;
     selectedId=layer.id;
     if(layer.locked) return;
     e.preventDefault();
-    drag={id:layer.id,pointer:e.pointerId,dx:p.x-layer.x,dy:p.y-layer.y,recorded:false};
+    drag={mode:"move",id:layer.id,pointer:e.pointerId,dx:p.x-layer.x,dy:p.y-layer.y,recorded:false};
     preview?.setPointerCapture(e.pointerId);
   }
   function moveDrag(e:PointerEvent) {
     if(!drag || e.pointerId!==drag.pointer) return;
+    const layer = layers.find(l => l.id === drag!.id);
+    if (!layer) return;
     const p=pointerPosition(e);
     if(!drag.recorded){record();drag.recorded=true;}
-    patch(drag.id,{x:Math.round(p.x-drag.dx),y:Math.round(p.y-drag.dy)},false);
+    if (drag.mode === "move") {
+      patch(drag.id,{x:Math.round(p.x-drag.dx),y:Math.round(p.y-drag.dy)},false);
+    } else if (drag.mode === "scale") {
+      const dist = Math.hypot(p.x - layer.x, p.y - layer.y);
+      const nextScale = Math.max(0.02, Math.min(4, Math.round(drag.origScale * (dist / drag.startDist) * 100) / 100));
+      patch(drag.id, { scale: nextScale }, false);
+    } else {
+      const currentAngle = Math.atan2(p.y - layer.y, p.x - layer.x) * 180 / Math.PI;
+      let raw = drag.origAngle + (currentAngle - drag.startPointerAngle);
+      while (raw > 180) raw -= 360;
+      while (raw < -180) raw += 360;
+      raw = e.shiftKey ? Math.round(raw / 15) * 15 : Math.round(raw);
+      patch(drag.id, { angle: Math.max(-180, Math.min(180, raw)) }, false);
+    }
   }
   function endDrag(e:PointerEvent) {
     if(!drag || e.pointerId!==drag.pointer) return;
@@ -289,7 +430,7 @@
         role="img" aria-label="圖片合成畫布" onpointerdown={startDrag} onpointermove={moveDrag}
         onpointerup={endDrag} onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
     </div>
-    <p class="text-xs text-neutral-400">{layers.length? "拖曳畫布上的圖層移動位置；右側可調整旋轉、縮放、遮罩及圖層順序。":"先新增背景圖片、去背人物或其他素材。棋盤格為透明區域。"}</p>
+    <p class="text-xs text-neutral-400">{layers.length? "拖曳圖層移動位置；拖曳四角方塊縮放、頂端圓點旋轉（按 Shift 吸附 15°），方向鍵微調、Ctrl+Z 復原。":"先新增背景圖片、去背人物或其他素材。棋盤格為透明區域。"}</p>
     {#if message}<p role="status" class="rounded-lg bg-neutral-800 p-2 text-xs text-neutral-200">{message}</p>{/if}
   </div>
   <div class="min-w-0 space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/60 p-3 text-xs">
@@ -316,13 +457,27 @@
           <label>Y <input class="w-full rounded bg-neutral-800 p-1" type="number" value={active.y} disabled={locked || active.locked} onchange={e=>{if(Number.isFinite(e.currentTarget.valueAsNumber))changeActive({y:e.currentTarget.valueAsNumber});}}/></label>
         </div>
         <label>縮放 {Math.round(active.scale*100)}%<input aria-label="圖層縮放" class="w-full accent-indigo-500" type="range" min="0.02" max="4" step="0.01" value={active.scale} disabled={locked || active.locked}
-          onchange={e=>changeActive({scale:e.currentTarget.valueAsNumber})}/></label>
+          onpointerdown={endLiveChange} oninput={e=>liveChangeActive({scale:e.currentTarget.valueAsNumber})} onchange={endLiveChange} onblur={endLiveChange}/></label>
         <label>旋轉 {active.angle}°<input aria-label="圖層旋轉" class="w-full accent-indigo-500" type="range" min="-180" max="180" step="1" value={active.angle} disabled={locked || active.locked}
-          onchange={e=>changeActive({angle:e.currentTarget.valueAsNumber})}/></label>
+          onpointerdown={endLiveChange} oninput={e=>liveChangeActive({angle:e.currentTarget.valueAsNumber})} onchange={endLiveChange} onblur={endLiveChange}/></label>
         <label>透明度 {Math.round(active.opacity*100)}%<input aria-label="圖層透明度" class="w-full accent-indigo-500" type="range" min="0" max="1" step="0.01" value={active.opacity} disabled={locked || active.locked}
-          onchange={e=>changeActive({opacity:e.currentTarget.valueAsNumber})}/></label>
+          onpointerdown={endLiveChange} oninput={e=>liveChangeActive({opacity:e.currentTarget.valueAsNumber})} onchange={endLiveChange} onblur={endLiveChange}/></label>
+        <label class="block">混合模式
+          <select aria-label="圖層混合模式" class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 p-1.5"
+            value={active.blendMode ?? "source-over"} disabled={locked || active.locked}
+            onchange={e => changeActive({ blendMode: e.currentTarget.value as CreativeBlendMode })}>
+            {#each CREATIVE_BLEND_MODES as mode}
+              <option value={mode.id}>{mode.label}</option>
+            {/each}
+          </select>
+        </label>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button class={button + (active.flipX ? " !border-indigo-400 !bg-indigo-600/25" : "")} aria-pressed={!!active.flipX} disabled={locked || active.locked} onclick={() => changeActive({ flipX: !active.flipX })}>水平翻轉</button>
+          <button class={button + (active.flipY ? " !border-indigo-400 !bg-indigo-600/25" : "")} aria-pressed={!!active.flipY} disabled={locked || active.locked} onclick={() => changeActive({ flipY: !active.flipY })}>垂直翻轉</button>
+          <button class={button} disabled={locked || layers.length >= 12} onclick={() => duplicateLayer(active.id)}>複製圖層</button>
+        </div>
         <div class="flex gap-2">
-          <button class={button} disabled={locked || active.locked} onclick={()=>{if(active)changeActive({x:width/2,y:height/2,scale:Math.min(width/active.image.width,height/active.image.height),angle:0});}}>適合畫布</button>
+          <button class={button} disabled={locked || active.locked} onclick={()=>{if(active)changeActive({x:width/2,y:height/2,scale:Math.min(width/active.image.width,height/active.image.height),angle:0,flipX:false,flipY:false});}}>適合畫布</button>
           <button class={button} disabled={locked || active.locked} onclick={editMask}>編輯圖層遮罩</button>
         </div>
       </section>

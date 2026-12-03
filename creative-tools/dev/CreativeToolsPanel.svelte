@@ -49,11 +49,11 @@
     onReferenceCopy: (from: ReferenceKind, to: ReferenceKind) => void;
     onReferenceClear: (kind: ReferenceKind) => void;
     onReferenceSource: (kind: ReferenceKind) => void;
-    onReferenceApply: (settings: ReferenceSettings) => void;
+    onReferenceApply: (settings: ReferenceSettings, targetTab?: "new" | "current") => void;
     onSelect: (tool: CreativeTool) => void;
     onPickImage: () => void;
     onLocalImage: (file: File) => void;
-    onOutpaint: (direction: OutpaintDirection, amount: number, unit: OutpaintAmountUnit, denoise: number, feather: number, layout?: OutpaintLayout) => void;
+    onOutpaint: (direction: OutpaintDirection, amount: number, unit: OutpaintAmountUnit, denoise: number, feather: number, layout?: OutpaintLayout, prompt?: string) => void;
     onNativeUpscale: (facefix: boolean, upscale: boolean, overrides: Partial<GenerationParams>) => void;
     onUseResult: (tool: CreativeTool) => void;
     loadSourceImage: () => Promise<Blob>;
@@ -66,7 +66,7 @@
     onCompositeInpaint: CreativeInpaint;
     poseWidth: number;
     poseHeight: number;
-    onPoseApply: (bytes: number[], strength: number) => Promise<void>;
+    onPoseApply: (bytes: number[], strength: number, targetTab?: "new" | "current") => Promise<void>;
     onPoseDetect: () => Promise<string>;
     onClose: () => void;
   }
@@ -190,6 +190,8 @@
   let pixels = $state(256);
   let outpaintDenoise = $state(1);
   let outpaintFeather = $state(32);
+  let outpaintPrompt = $state("");
+  let referenceTargetTab = $state<"new" | "current">("new");
   let layoutMode = $state<"simple" | "target" | "edges">("simple");
   let targetWidth = $state(1024);
   let targetHeight = $state(1024);
@@ -576,9 +578,9 @@
   });
   function executeSelected() {
     if (blocked || actionProblem) return;
-    if (selected === "outpaint") onOutpaint(direction, amount, unit, outpaintDenoise, outpaintFeather, advancedLayout);
+    if (selected === "outpaint") onOutpaint(direction, amount, unit, outpaintDenoise, outpaintFeather, advancedLayout, outpaintPrompt);
     else if (selected === "postprocess") onNativeUpscale(postFacefix, postUpscale, postOverrides());
-    else if (selected === "reference") onReferenceApply(referenceSettings);
+    else if (selected === "reference") onReferenceApply(referenceSettings, referenceTargetTab);
   }
 </script>
 
@@ -713,8 +715,8 @@
             {:else if layoutMode === "target"}
               <div class="space-y-2 text-xs">
                 <p class="font-medium">目標比例（不裁切原圖）</p>
-                <div class="grid grid-cols-4 gap-1">
-                  {#each [{label:"1:1",ratio:1},{label:"4:3",ratio:4/3},{label:"16:9",ratio:16/9},{label:"9:16",ratio:9/16}] as option}
+                <div class="grid grid-cols-3 gap-1">
+                  {#each [{label:"1:1",ratio:1},{label:"4:3",ratio:4/3},{label:"3:4",ratio:3/4},{label:"2:3",ratio:2/3},{label:"16:9",ratio:16/9},{label:"9:16",ratio:9/16}] as option}
                     <button class="rounded border border-neutral-700 px-2 py-2 hover:bg-neutral-800 disabled:opacity-40" disabled={blocked || !sourceSize} onclick={() => chooseAspect(option.ratio)}>{option.label}</button>
                   {/each}
                 </div>
@@ -733,6 +735,9 @@
               </div>
             {/if}
             {#if preview.error}<p role="alert" class="text-xs text-amber-300">{preview.error}</p>{/if}
+            <label class="block text-xs">延伸區提示詞（選填）
+              <textarea aria-label="延伸區提示詞" rows="2" placeholder="留空沿用目前提示詞；可描述延伸背景內容" class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 p-2" bind:value={outpaintPrompt} disabled={blocked}></textarea>
+            </label>
             <details class="rounded-lg border border-neutral-800 p-3 text-xs">
               <summary class="cursor-pointer font-medium text-neutral-300">進階設定</summary>
               <div class="mt-3 space-y-3">
@@ -855,14 +860,15 @@
     {/if}
 
     <!-- Keep editors mounted while switching tools, including unsaved edits. -->
-    <div class={selected === "pose" ? "" : "hidden"}>
+    <div class={selected === "pose" ? "h-full min-h-0" : "hidden"}>
       <CreativePoseEditor width={poseWidth} height={poseHeight} {sourceUrl} {sourceSize} busy={busy || sourceLoading}
+        shown={visible && selected === "pose"}
         canApply={poseUsable && !sourceLoading} availability={poseAvailability}
         canDetect={localBackend && poseDetectReady === true} detectAvailability={poseDetectAvailability}
         {onPickImage} {onLocalImage} onDetect={onPoseDetect} onApply={onPoseApply} />
     </div>
     {#if comicMounted}
-      <div class={selected === "comic" ? "h-full min-h-[560px]" : "hidden"}>
+      <div class={selected === "comic" ? "h-full min-h-0" : "hidden"}>
         <CreativeComicEditor bind:this={comicEditor} shown={visible && selected === "comic"} canUseSource={hasImage && !blocked} {loadSourceImage}
           onSendImage={onSendImage ? sendRasterImage : undefined} />
       </div>
@@ -889,7 +895,7 @@
           <h4 class="text-sm font-semibold">AI 處理結果（依原生儲存設定）</h4>
           <img src={resultUrl} alt="AI 處理結果" class="mx-auto max-h-[50vh] max-w-full object-contain"/>
           <div class="flex flex-wrap gap-2 text-xs">
-            {#each [{id:"cutout" as const,label:"送到去背"},{id:"composite" as const,label:"加入合成"},{id:"outpaint" as const,label:"擴圖"},{id:"postprocess" as const,label:"後製"},{id:"comic" as const,label:"漫畫"}] as next}
+            {#each [{id:"cutout" as const,label:"送到去背"},{id:"composite" as const,label:selected === "composite" ? "疊加回合成圖層" : "加入合成"},{id:"outpaint" as const,label:"擴圖"},{id:"postprocess" as const,label:"後製"},{id:"comic" as const,label:"漫畫"}] as next}
               <button class="rounded border border-neutral-600 px-2 py-1.5 disabled:opacity-40" disabled={blocked} onclick={() => onUseResult(next.id)}>{next.label}</button>
             {/each}
           </div>
@@ -900,10 +906,16 @@
 
   {#if selected === "reference" || selected === "outpaint" || (selected === "postprocess" && postMode === "native")}
     <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-neutral-800 pt-3">
-      <div class="min-w-0 flex-1 text-xs">
+      <div class="min-w-0 flex-1 space-y-1 text-xs">
+        {#if selected === "reference"}
+          <label class="flex items-center gap-1.5 text-neutral-300">
+            <input type="checkbox" checked={referenceTargetTab === "current"} onchange={e => referenceTargetTab = e.currentTarget.checked ? "current" : "new"} disabled={blocked} />
+            套用到目前分頁（可保留提示詞並與 22 姿勢並用）
+          </label>
+        {/if}
         {#if busy || referenceUploading !== null || referenceBatchBusy}<p role="status" class="text-indigo-300">{jobId ? "工作已提交，等待生成結果…" : "正在準備…"}</p>
         {:else if actionProblem}<p role="status" class="text-amber-300">{actionProblem}</p>
-        {:else}<p class="text-neutral-400">{selected === "reference" ? "將開啟新分頁，確認提示詞後即可生成。" : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
+        {:else}<p class="text-neutral-400">{selected === "reference" ? (referenceTargetTab === "current" ? (referenceRoute === "anima_style" ? "將套用至目前分頁；注意 Anima 風格轉換與 ControlNet 姿勢控制不並用。" : "將寫入目前分頁並保留既有提示詞與 22 姿勢設定。") : "將開啟新分頁，確認提示詞後即可生成。") : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
       </div>
       <button class="shrink-0 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
         disabled={blocked || !!actionProblem} onclick={executeSelected}>{busy ? "處理中…" : selected === "reference" ? "帶入生圖" : selected === "outpaint" ? "開始擴圖" : "開始後製"}</button>

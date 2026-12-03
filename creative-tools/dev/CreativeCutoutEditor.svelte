@@ -43,14 +43,22 @@
   let detector = $state("");
   let brush = $state<"keep" | "remove">("remove");
   let brushSize = $state(40);
+  let brushHardness = $state(100);
   let radius = $state(8);
   let view = $state<"overlay" | "cutout" | "mask">("overlay");
   let denoise = $state(0.75);
   let prompt = $state("");
+  let zoom = $state(1);
+  let pan = $state({ x: 0, y: 0 });
+  let spaceDown = $state(false);
+  let viewport = $state<HTMLDivElement>();
+  let panning = $state<{ id: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  let cursor = $state<{ x: number; y: number; scale: number; visible: boolean }>({ x: 0, y: 0, scale: 1, visible: false });
   let stroke: { id: number; x: number; y: number } | null = null;
   let frame: number | null = null;
   let disposed = false;
   const locked = $derived(blocked || busy);
+  const cursorDiameter = $derived(Math.max(4, brushSize * cursor.scale));
   const button = "rounded border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-xs hover:bg-neutral-700 disabled:opacity-40";
 
   $effect(() => {
@@ -97,6 +105,81 @@
   });
   onDestroy(() => { disposed = true; releasePreview(); });
 
+  function resetView() {
+    zoom = 1;
+    pan = { x: 0, y: 0 };
+  }
+  function setZoom(nextZoom: number, pivotX = 0, pivotY = 0) {
+    const next = Math.max(0.5, Math.min(6, Math.round(nextZoom * 100) / 100));
+    if (next === zoom) return;
+    const ratio = next / zoom;
+    pan = {
+      x: pivotX - (pivotX - pan.x) * ratio,
+      y: pivotY - (pivotY - pan.y) * ratio,
+    };
+    zoom = next;
+  }
+
+  $effect(() => {
+    if (!shown) {
+      spaceDown = false;
+      return;
+    }
+    function isEditableTarget(target: EventTarget | null) {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return;
+      if (e.code === "Space") {
+        if (!e.repeat) spaceDown = true;
+        e.preventDefault();
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (locked || !source) return;
+      if (e.key === "[") {
+        e.preventDefault();
+        brushSize = Math.max(2, brushSize - (brushSize > 20 ? 6 : 2));
+      } else if (e.key === "]") {
+        e.preventDefault();
+        brushSize = Math.min(200, brushSize + (brushSize >= 20 ? 6 : 2));
+      } else if (!mod && e.key.toLowerCase() === "x") {
+        e.preventDefault();
+        brush = brush === "remove" ? "keep" : "remove";
+      } else if (!mod && e.key === "0") {
+        e.preventDefault();
+        resetView();
+      }
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      if (e.code === "Space") spaceDown = false;
+    }
+    function onBlur() { spaceDown = false; }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      spaceDown = false;
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  });
+
   async function work(fn: () => Promise<void>) {
     if (locked) return;
     busy = true; message = "";
@@ -118,6 +201,7 @@
       asset = { name: next.name, image: normalized };
       applyBack = back;
       past = []; future = []; dirty = false;
+      resetView();
       message = "已載入 " + decoded.width + " × " + decoded.height + " px；超過 4MP 的來源會等比例縮小。";
       queueDraw();
       return true;
@@ -134,7 +218,7 @@
   }
   function record() {
     if (!mask) return;
-    past = [...past.slice(-7), alphaPixels(mask)];
+    past = [...past.slice(-23), alphaPixels(mask)];
     future = []; dirty = true;
   }
   function restore(value: Uint8Array) {
@@ -143,12 +227,12 @@
   }
   function undo() {
     if (locked || !mask || !past.length) return;
-    future = [...future.slice(-7), alphaPixels(mask)];
+    future = [...future.slice(-23), alphaPixels(mask)];
     const last = past[past.length - 1]; past = past.slice(0, -1); restore(last);
   }
   function redo() {
     if (locked || !mask || !future.length) return;
-    past = [...past.slice(-7), alphaPixels(mask)];
+    past = [...past.slice(-23), alphaPixels(mask)];
     const next = future[future.length - 1]; future = future.slice(0, -1); restore(next);
   }
   function changeMask(op: "expand" | "contract" | "feather" | "invert" | "reset" | "empty") {
@@ -169,19 +253,57 @@
     if (!mask) return;
     const ctx = context(mask); ctx.save();
     ctx.globalCompositeOperation = brush === "remove" ? "destination-out" : "source-over";
-    ctx.strokeStyle = "#fff"; ctx.fillStyle = "#fff";
-    ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.lineWidth = brushSize;
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.beginPath(); ctx.arc(b.x, b.y, brushSize / 2, 0, Math.PI*2); ctx.fill(); ctx.restore();
+    if (brushHardness >= 99) {
+      ctx.strokeStyle = "#fff"; ctx.fillStyle = "#fff";
+      ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.lineWidth = brushSize;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(b.x, b.y, brushSize / 2, 0, Math.PI*2); ctx.fill();
+    } else {
+      const r = Math.max(1, brushSize / 2);
+      const innerR = r * (brushHardness / 100);
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const step = Math.max(1, brushSize * 0.15);
+      const count = Math.ceil(dist / step);
+      const stamp = (x: number, y: number) => {
+        const grad = ctx.createRadialGradient(x, y, innerR, x, y, r);
+        grad.addColorStop(0, "rgba(255,255,255,1)");
+        grad.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      };
+      if (count === 0) {
+        stamp(b.x, b.y);
+      } else {
+        for (let i = 1; i <= count; i++) {
+          const t = i / count;
+          stamp(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        }
+      }
+    }
+    ctx.restore();
     queueDraw();
   }
+  function updateCursor(clientX: number, clientY: number) {
+    if (!viewport || !preview || !preview.width) return;
+    const vRect = viewport.getBoundingClientRect();
+    const pRect = preview.getBoundingClientRect();
+    const scale = pRect.width > 0 && preview.width > 0 ? pRect.width / preview.width : zoom;
+    cursor = {
+      x: clientX - vRect.left,
+      y: clientY - vRect.top,
+      scale,
+      visible: true,
+    };
+  }
   function pointerDown(e: PointerEvent) {
-    if (locked || !mask || e.button !== 0 || stroke) return;
+    if (locked || !mask || e.button !== 0 || spaceDown || panning || stroke) return;
     e.preventDefault(); const p = point(e);
+    updateCursor(e.clientX, e.clientY);
     record(); stroke = { id: e.pointerId, ...p };
     preview?.setPointerCapture(e.pointerId); paint(p, p);
   }
   function pointerMove(e: PointerEvent) {
+    updateCursor(e.clientX, e.clientY);
     if (!stroke || stroke.id !== e.pointerId) return;
     const p = point(e); paint(stroke, p); stroke = { id: e.pointerId, ...p };
   }
@@ -189,6 +311,38 @@
     if (stroke?.id !== e.pointerId) return;
     stroke = null;
     if (preview?.hasPointerCapture(e.pointerId)) preview.releasePointerCapture(e.pointerId);
+  }
+  function viewportPointerDown(e: PointerEvent) {
+    if (!source || panning) return;
+    if (e.button === 1 || (spaceDown && e.button === 0)) {
+      e.preventDefault();
+      e.stopPropagation();
+      panning = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+      viewport?.setPointerCapture(e.pointerId);
+    }
+  }
+  function viewportPointerMove(e: PointerEvent) {
+    if (source) updateCursor(e.clientX, e.clientY);
+    if (!panning || panning.id !== e.pointerId) return;
+    pan = {
+      x: panning.origX + (e.clientX - panning.startX),
+      y: panning.origY + (e.clientY - panning.startY),
+    };
+  }
+  function endPan(e: PointerEvent) {
+    if (!panning || panning.id !== e.pointerId) return;
+    panning = null;
+    if (viewport?.hasPointerCapture(e.pointerId)) viewport.releasePointerCapture(e.pointerId);
+  }
+  function onWheel(e: WheelEvent) {
+    if (!source || !viewport) return;
+    e.preventDefault();
+    const rect = viewport.getBoundingClientRect();
+    const pivotX = e.clientX - (rect.left + rect.width / 2);
+    const pivotY = e.clientY - (rect.top + rect.height / 2);
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom(zoom * factor, pivotX, pivotY);
+    requestAnimationFrame(() => updateCursor(e.clientX, e.clientY));
   }
 
   async function autoCutout() {
@@ -220,7 +374,7 @@
   }
   async function captureProject() {
     return { version: 1 as const, tool: "cutout" as const, asset: await currentAsset(),
-      brush, brushSize, radius, view, denoise, prompt };
+      brush, brushSize, brushHardness, radius, view, denoise, prompt };
   }
   async function applySavedProject(raw: unknown) {
     if (locked) throw new Error("目前正在處理圖片");
@@ -233,8 +387,11 @@
       source = decoded; mask = decodedMask; overlay = null;
       asset = { name: draft.asset.name, image: draft.asset.image };
       applyBack = null; past = []; future = []; dirty = false;
-      brush = draft.brush; brushSize = draft.brushSize; radius = draft.radius;
+      brush = draft.brush; brushSize = draft.brushSize;
+      brushHardness = draft.brushHardness ?? 100;
+      radius = draft.radius;
       view = draft.view; denoise = draft.denoise; prompt = draft.prompt;
+      resetView();
       queueDraw();
       message = "已載入去背作品；原圖與遮罩可繼續編輯。";
     } finally { busy = false; }
@@ -316,20 +473,50 @@
       <button class={button + " mt-2"} disabled={locked} onclick={restoreLegacyDraft}>載入舊版草稿</button>
     </details>
     {#if source}
-      <div class="flex flex-wrap gap-1">
-        {#each [{id:"overlay",label:"原圖＋遮罩"},{id:"cutout",label:"透明預覽"},{id:"mask",label:"保留遮罩（白＝保留）"}] as item}
-          <button class={button + (view === item.id ? " !border-indigo-400 !bg-indigo-600/25" : "")}
-            aria-pressed={view===item.id} onclick={() => view = item.id as typeof view}>{item.label}</button>
-        {/each}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap gap-1">
+          {#each [{id:"overlay",label:"原圖＋遮罩"},{id:"cutout",label:"透明預覽"},{id:"mask",label:"保留遮罩（白＝保留）"}] as item}
+            <button class={button + (view === item.id ? " !border-indigo-400 !bg-indigo-600/25" : "")}
+              aria-pressed={view===item.id} onclick={() => view = item.id as typeof view}>{item.label}</button>
+          {/each}
+        </div>
+        <div class="flex items-center gap-1 text-xs">
+          <button class={button} aria-label="縮小去背畫布" onclick={() => setZoom(zoom / 1.25)}>−</button>
+          <span class="min-w-12 text-center text-neutral-300">{Math.round(zoom * 100)}%</span>
+          <button class={button} aria-label="放大去背畫布" onclick={() => setZoom(zoom * 1.25)}>+</button>
+          <button class={button} onclick={resetView}>重設視圖</button>
+        </div>
       </div>
-      <div class="flex min-h-48 items-center justify-center overflow-auto rounded-lg border border-neutral-700 p-2"
-        style="background-color:#282828;background-image:repeating-conic-gradient(#414141 0% 25%,transparent 0% 50%);background-size:20px 20px">
-        <canvas bind:this={preview} class="max-h-[58vh] max-w-full cursor-crosshair object-contain"
-          style="touch-action:none" role="img" aria-label="去背遮罩編輯畫布"
-          onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={endStroke}
-          onpointercancel={endStroke} onlostpointercapture={endStroke}></canvas>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div bind:this={viewport}
+        class="relative flex h-[58vh] min-h-48 items-center justify-center overflow-hidden rounded-lg border border-neutral-700 p-2 select-none"
+        style="touch-action:none;background-color:#282828;background-image:repeating-conic-gradient(#414141 0% 25%,transparent 0% 50%);background-size:20px 20px"
+        onwheel={onWheel}
+        onpointerdown={viewportPointerDown}
+        onpointermove={viewportPointerMove}
+        onpointerup={endPan}
+        onpointercancel={endPan}
+        onpointerleave={() => { cursor = { ...cursor, visible: false }; }}>
+        <div class="flex items-center justify-center"
+          style={`transform: translate(${pan.x}px, ${pan.y}px) scale(${zoom}); transform-origin: center center;`}>
+          <canvas bind:this={preview}
+            class="max-h-[54vh] max-w-full object-contain {panning ? 'cursor-grabbing' : spaceDown ? 'cursor-grab' : locked ? 'cursor-not-allowed' : 'cursor-none'}"
+            style="touch-action:none" role="img" aria-label="去背遮罩編輯畫布"
+            onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={endStroke}
+            onpointercancel={endStroke} onlostpointercapture={endStroke}></canvas>
+        </div>
+        {#if cursor.visible && !spaceDown && !panning && !locked}
+          <div aria-hidden="true"
+            class="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 {brush === 'keep' ? 'border-emerald-400 bg-emerald-400/10' : 'border-rose-400 bg-rose-400/10'}"
+            style={`left:${cursor.x}px;top:${cursor.y}px;width:${cursorDiameter}px;height:${cursorDiameter}px;`}>
+            {#if brushHardness < 100}
+              <div class="absolute inset-0 m-auto rounded-full border border-dashed {brush === 'keep' ? 'border-emerald-300/70' : 'border-rose-300/70'}"
+                style={`width:${brushHardness}%;height:${brushHardness}%;`}></div>
+            {/if}
+          </div>
+        {/if}
       </div>
-      <p class="text-xs text-neutral-400">{asset?.name}｜{source.width} × {source.height} px｜紅色區域為移除／重繪範圍。</p>
+      <p class="text-xs text-neutral-400">{asset?.name}｜{source.width} × {source.height} px｜紅色區域為移除／重繪範圍。快捷鍵：滾輪縮放、空白鍵拖曳平移、[ / ] 筆刷大小、X 切換保留／移除、Ctrl+Z 復原、0 重設視圖。</p>
     {:else}
       <div class="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-neutral-700 text-sm text-neutral-400">
         <p>選擇人物、物件或其他需要編輯的圖片</p><p class="text-xs">先自動分割，再用筆刷修正，或直接手動畫遮罩。</p>
@@ -358,6 +545,7 @@
         <button class={button + (brush==="remove"?" !border-indigo-400":"")} aria-pressed={brush==="remove"} disabled={locked || !source} onclick={() => brush="remove"}>移除筆刷</button>
       </div>
       <label class="block">筆刷大小：{brushSize} px<input class="w-full accent-indigo-500" type="range" min="2" max="200" bind:value={brushSize} disabled={locked}/></label>
+      <label class="block">筆刷硬度：{brushHardness}%<input class="w-full accent-indigo-500" type="range" min="0" max="100" step="5" bind:value={brushHardness} disabled={locked}/></label>
       <label class="block">邊緣調整：{radius} px<input class="w-full accent-indigo-500" type="range" min="1" max="64" bind:value={radius} disabled={locked}/></label>
       <div class="grid grid-cols-3 gap-1">
         <button class={button} disabled={locked || !source} onclick={() => changeMask("expand")}>擴張保留</button>

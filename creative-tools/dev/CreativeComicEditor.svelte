@@ -5,7 +5,7 @@
   import { loadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
   import { saveToGalleryBytes } from "../../utils/api.js";
   import { listCreativeProjects } from "../../utils/creativeProjects.js";
-  import type { CreativeImageSender, CreativeImageTarget } from "../../utils/creativeRaster.js";
+  import { exportCreativePng, type CreativeImageSender, type CreativeImageTarget } from "../../utils/creativeRaster.js";
   import CreativeProjectManager from "./CreativeProjectManager.svelte";
   import { gallery } from "../../stores/gallery.svelte.js";
   import type { OutputImage } from "../../types/index.js";
@@ -18,19 +18,23 @@
   }
   let { canUseSource = false, loadSourceImage, shown = true, onSendImage }: Props = $props();
 
-  type Layout = "single" | "2x2" | "1x4" | "4x1";
+  type Layout = "single" | "2x1" | "1x2" | "2x2" | "1x4" | "4x1";
   type BubbleStyle = "round" | "rect" | "thought" | "shout" | "caption";
+  type BubbleTail = "left" | "right" | "top-left" | "top-right" | "none";
   type Panel = { src: string | null; zoom: number; dx: number; dy: number };
-  type Bubble = { id: number; x: number; y: number; w: number; h: number; text: string; style: BubbleStyle; fontSize: number; tail: "left" | "right" | "none" };
+  type Bubble = { id: number; x: number; y: number; w: number; h: number; text: string; style: BubbleStyle; fontSize: number; tail: BubbleTail; bold?: boolean };
   type Draft = { version: number; layout: Layout; panels: Panel[]; bubbles: Bubble[] };
   const sizes: Record<Layout, { w: number; h: number; cols: number; rows: number }> = {
     single: { w: 1100, h: 760, cols: 1, rows: 1 },
+    "2x1": { w: 1100, h: 640, cols: 2, rows: 1 },
+    "1x2": { w: 760, h: 1100, cols: 1, rows: 2 },
     "2x2": { w: 1100, h: 1100, cols: 2, rows: 2 },
     "1x4": { w: 1800, h: 480, cols: 4, rows: 1 },
     "4x1": { w: 700, h: 2000, cols: 1, rows: 4 },
   };
   const layouts: { id: Layout; label: string }[] = [
-    { id: "single", label: "單張對話" }, { id: "2x2", label: "2 × 2 四格" },
+    { id: "single", label: "單張對話" }, { id: "2x1", label: "2 × 1 雙格" },
+    { id: "1x2", label: "1 × 2 上下" }, { id: "2x2", label: "2 × 2 四格" },
     { id: "1x4", label: "1 × 4 橫式" }, { id: "4x1", label: "4 × 1 直式" },
   ];
   const styles: { id: BubbleStyle; label: string }[] = [
@@ -68,7 +72,7 @@
     return { draft: project(), panelIndex, bubbleId };
   }
   function remember() {
-    past = [...past.slice(-11), historyEntry()];
+    past = [...past.slice(-23), historyEntry()];
     future = [];
   }
   function restoreHistory(entry: HistoryEntry) {
@@ -86,7 +90,7 @@
   }
   function redo() {
     if (loading || !future.length) return;
-    past = [...past.slice(-11), historyEntry()];
+    past = [...past.slice(-23), historyEntry()];
     const entry = future[future.length - 1];
     future = future.slice(0, -1);
     restoreHistory(entry);
@@ -216,17 +220,24 @@
         g.add(new Konva.Rect({ width: b.w, height: b.h, cornerRadius: b.style === "rect" ? 16 : 2, ...common }));
       }
       if (b.style !== "caption" && b.tail !== "none") {
-        const tx = b.tail === "left" ? b.w * 0.3 : b.w * 0.7;
-        g.add(new Konva.Line({ points: [tx - 16, b.h - 15, tx + (b.tail === "left" ? -42 : 42), b.h + 40, tx + 18, b.h - 15], closed: true, fill: "#fff", stroke: "#111827", strokeWidth: 3 }));
+        const isTop = b.tail === "top-left" || b.tail === "top-right";
+        const isLeft = b.tail === "left" || b.tail === "top-left";
+        const tx = isLeft ? b.w * 0.3 : b.w * 0.7;
+        const points = isTop
+          ? [tx - 16, 15, tx + (isLeft ? -42 : 42), -40, tx + 18, 15]
+          : [tx - 16, b.h - 15, tx + (isLeft ? -42 : 42), b.h + 40, tx + 18, b.h - 15];
+        g.add(new Konva.Line({ points, closed: true, fill: "#fff", stroke: "#111827", strokeWidth: 3 }));
       }
       if (b.style === "thought") {
-        g.add(new Konva.Circle({ x: b.w * 0.25, y: b.h + 24, radius: 10, fill: "#fff", stroke: "#111827", strokeWidth: 2 }));
-        g.add(new Konva.Circle({ x: b.w * 0.16, y: b.h + 40, radius: 5, fill: "#fff", stroke: "#111827", strokeWidth: 2 }));
+        const isTop = b.tail === "top-left" || b.tail === "top-right";
+        g.add(new Konva.Circle({ x: b.w * 0.25, y: isTop ? -24 : b.h + 24, radius: 10, fill: "#fff", stroke: "#111827", strokeWidth: 2 }));
+        g.add(new Konva.Circle({ x: b.w * 0.16, y: isTop ? -40 : b.h + 40, radius: 5, fill: "#fff", stroke: "#111827", strokeWidth: 2 }));
       }
       g.add(new Konva.Text({
         x: b.w * 0.12, y: b.h * 0.11, width: b.w * 0.76, height: b.h * 0.78,
         text: b.text, align: "center", verticalAlign: "middle", wrap: "char",
-        fontSize: b.fontSize, fontFamily: "Microsoft JhengHei, Noto Sans CJK TC, sans-serif",
+        fontSize: b.fontSize, fontStyle: b.bold ? "bold" : "normal",
+        fontFamily: "Microsoft JhengHei, Noto Sans CJK TC, sans-serif",
         fill: "#111827", lineHeight: 1.15,
       }));
       g.on("click tap", () => { bubbleId = b.id; });
@@ -255,6 +266,32 @@
     }
     void layout; void panels; void bubbles; void panelIndex; void bubbleId; void loading;
     draw();
+  });
+  $effect(() => {
+    if (!shown) return;
+    function isEditableTarget(target: EventTarget | null) {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && bubbleId !== null) {
+        e.preventDefault();
+        deleteBubble();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   });
   onMount(() => {
     stage = new Konva.Stage({ container: stageHost, width: spec.w, height: spec.h });
@@ -354,6 +391,32 @@
     }];
     bubbleId = id;
   }
+  function swapPanel(offset: -1 | 1) {
+    if (loading || panels.length < 2) return;
+    const target = panelIndex + offset;
+    if (target < 0 || target >= panels.length) return;
+    remember();
+    const next = panels.map(p => ({ ...p }));
+    [next[panelIndex], next[target]] = [next[target], next[panelIndex]];
+    panels = next;
+    panelIndex = target;
+    bubbleId = null;
+    status = `已與第 ${target + 1} 格交換圖片。`;
+  }
+  function duplicateBubble() {
+    if (loading || !chosenBubble || bubbles.length >= 300) return;
+    remember();
+    const id = nextId++;
+    const copy: Bubble = {
+      ...chosenBubble,
+      id,
+      x: clamp(chosenBubble.x + 24, 0, Math.max(0, spec.w - chosenBubble.w)),
+      y: clamp(chosenBubble.y + 24, 0, Math.max(0, spec.h - chosenBubble.h - 42)),
+    };
+    bubbles = [...bubbles, copy];
+    bubbleId = id;
+    status = "已複製對話框。";
+  }
   function deleteBubble() {
     if (loading || bubbleId === null) return;
     remember();
@@ -374,7 +437,10 @@
     for (const b of d.bubbles) {
       if (!b || !Number.isSafeInteger(b.id) || b.id < 1 || ids.has(b.id)) throw new Error("草稿對話框識別碼不正確");
       ids.add(b.id);
-      if (!styles.some(s => s.id === b.style) || typeof b.text !== "string" || b.text.length > 5000 || ![b.x,b.y,b.w,b.h,b.fontSize,b.id].every(Number.isFinite) || b.w < 20 || b.h < 20 || !["left","right","none"].includes(b.tail)) throw new Error("草稿對話框格式不正確");
+      if (!styles.some(s => s.id === b.style) || typeof b.text !== "string" || b.text.length > 5000 ||
+          ![b.x, b.y, b.w, b.h, b.fontSize, b.id].every(Number.isFinite) || b.w < 20 || b.h < 20 ||
+          !["left", "right", "top-left", "top-right", "none"].includes(b.tail) ||
+          (b.bold !== undefined && typeof b.bold !== "boolean")) throw new Error("草稿對話框格式不正確");
     }
     return d;
   }
@@ -499,10 +565,10 @@
     loading = true;
     try {
       const src = await renderPng();
-      const anchor = document.createElement("a");
-      anchor.href = src; anchor.download = "mooshie-comic.png";
-      document.body.appendChild(anchor); anchor.click(); anchor.remove();
-      status = "已匯出 PNG（" + spec.w + " × " + spec.h + "）";
+      const blob = await (await fetch(src)).blob();
+      if (await exportCreativePng(blob, "mooshie-comic.png")) {
+        status = "已匯出 PNG（" + spec.w + " × " + spec.h + "）";
+      }
     } catch (e) { status = "PNG 匯出失敗：" + String(e); }
     finally { loading = false; }
   }
@@ -532,11 +598,11 @@
   }
 </script>
 
-<section class="flex h-full min-h-[440px] flex-col gap-3 text-neutral-200">
+<section class="flex h-full min-h-0 flex-col gap-3 text-neutral-200">
   <CreativeProjectManager tool="comic" defaultName="漫畫作品" disabled={loading}
     canSave={true} hasWork={panels.some(p => !!p.src) || bubbles.length > 0}
     capture={captureProject} restore={applySavedProject} />
-  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(230px,290px)]">
+  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto pr-1 lg:grid-cols-[minmax(0,1fr)_minmax(230px,290px)]">
     <div class="flex min-w-0 flex-col gap-2">
       <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 p-2 text-xs">
         <span class="font-medium">漫畫畫布</span>
@@ -551,7 +617,7 @@
           <div bind:this={stageHost} class="origin-top-left shadow-lg" style:width={spec.w+'px'} style:height={spec.h+'px'} style:transform={'scale('+scale+')'}></div>
         </div>
       </div>
-      <p class="px-1 text-xs text-neutral-400">點選空白格加入圖片，拖曳圖片調整裁切；點選對話框可編輯文字。</p>
+      <p class="px-1 text-xs text-neutral-400">點選空白格加入圖片，拖曳圖片調整裁切；點選對話框編輯文字（Ctrl+Z 復原、Delete 刪除對話框）。</p>
     </div>
     <aside class="space-y-3 rounded-xl border border-neutral-700 bg-neutral-900/70 p-3 text-xs">
       <div class="space-y-2">
@@ -573,6 +639,12 @@
           <button aria-pressed={panelIndex===i && bubbleId===null} disabled={loading} class="rounded border p-2 disabled:opacity-40 {panelIndex===i && bubbleId===null?'border-indigo-400 bg-indigo-600/30':'border-neutral-600 bg-neutral-800'}" onclick={() => { panelIndex=i; bubbleId=null; }}>{i+1}{p.src?' ✓':''}</button>
         {/each}</div>
         <p class="text-neutral-400">第 {panelIndex+1} 格 {chosenPanel.src ? "已放圖" : "尚未放圖"}</p>
+        {#if panels.length > 1}
+          <div class="grid grid-cols-2 gap-2">
+            <button class="rounded border border-neutral-700 px-2 py-1 hover:bg-neutral-800 disabled:opacity-40" disabled={loading || panelIndex === 0} onclick={() => swapPanel(-1)}>← 與上一格對調</button>
+            <button class="rounded border border-neutral-700 px-2 py-1 hover:bg-neutral-800 disabled:opacity-40" disabled={loading || panelIndex === panels.length - 1} onclick={() => swapPanel(1)}>與下一格對調 →</button>
+          </div>
+        {/if}
         <div class="grid grid-cols-2 gap-2">
           <button class="rounded-lg border border-neutral-600 bg-neutral-800 px-2 py-2 hover:bg-neutral-700 disabled:opacity-40" onclick={() => openGallery()} disabled={loading}>{chosenPanel.src ? "更換圖庫圖片" : "從圖庫選擇"}</button>
           <label class="cursor-pointer rounded-lg border border-neutral-600 bg-neutral-800 px-2 py-2 text-center hover:bg-neutral-700">本地上傳<input class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" disabled={loading} onchange={e => { void pickLocal(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
@@ -607,20 +679,24 @@
           <label class="block">字體大小：{chosenBubble.fontSize}
             <input type="range" min="16" max="72" value={chosenBubble.fontSize} disabled={loading} onfocus={remember} oninput={e => updateBubble({fontSize:Number(e.currentTarget.value)}, false)} class="w-full accent-indigo-500"/>
           </label>
+          <label class="flex items-center gap-1.5"><input type="checkbox" checked={!!chosenBubble.bold} disabled={loading} onchange={e => updateBubble({bold:e.currentTarget.checked})} /> 粗體文字</label>
           <details class="rounded-lg border border-neutral-800 p-2">
             <summary class="cursor-pointer text-neutral-300">對話框進階設定</summary>
             <div class="mt-2 space-y-2">
               <label class="block">寬度：{Math.round(chosenBubble.w)}<input type="range" min="120" max="600" value={chosenBubble.w} disabled={loading} onfocus={remember} oninput={e => updateBubble({w:Number(e.currentTarget.value)}, false)} class="w-full accent-indigo-500"/></label>
               <label class="block">高度：{Math.round(chosenBubble.h)}<input type="range" min="90" max="360" value={chosenBubble.h} disabled={loading} onfocus={remember} oninput={e => updateBubble({h:Number(e.currentTarget.value)}, false)} class="w-full accent-indigo-500"/></label>
-              <label class="block space-y-1">尾巴方向<select class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={chosenBubble.tail} disabled={loading} onchange={e => updateBubble({tail:e.currentTarget.value as Bubble["tail"]})}><option value="left">左下</option><option value="right">右下</option><option value="none">不顯示</option></select></label>
+              <label class="block space-y-1">尾巴方向<select class="w-full rounded border border-neutral-600 bg-neutral-800 p-2" value={chosenBubble.tail} disabled={loading} onchange={e => updateBubble({tail:e.currentTarget.value as BubbleTail})}><option value="left">左下</option><option value="right">右下</option><option value="top-left">左上</option><option value="top-right">右上</option><option value="none">不顯示</option></select></label>
             </div>
           </details>
-          <button class="rounded border border-red-700 px-3 py-2 text-red-300 hover:bg-red-950/40 disabled:opacity-40" onclick={deleteBubble} disabled={loading}>刪除此對話框</button>
+          <div class="grid grid-cols-2 gap-2">
+            <button class="rounded border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40" onclick={duplicateBubble} disabled={loading || bubbles.length >= 300}>複製對話框</button>
+            <button class="rounded border border-red-700 px-3 py-2 text-red-300 hover:bg-red-950/40 disabled:opacity-40" onclick={deleteBubble} disabled={loading}>刪除此對話框</button>
+          </div>
         {:else}<p class="text-neutral-400">選擇畫布中的對話框，即可調整文字。</p>{/if}
       </div>
     </aside>
   </div>
-  <footer class="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950 p-3">
+  <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950 p-3">
     <div class="flex flex-wrap items-center gap-2">
       <details class="text-xs"><summary class="cursor-pointer text-neutral-400">舊版草稿／JSON 匯入匯出</summary>
         <div class="mt-2 flex flex-wrap gap-2">

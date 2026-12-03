@@ -1,16 +1,16 @@
 {
-    "release":  "v0.5.2",
+    "release":  "v0.6.0",
     "package":  "A-full-source",
     "mooshieuiVersion":  "2.4.19",
     "upstreamCommit":  "68f33c8cd0a107747698d20c9b054ecaa6e1cdda",
-    "sourceCommit":  "a4d1ffda4299e0470208b5f5ddfa15cd91a4c3c7",
-    "integratedPatchSha256":  "C771A4DA176E0F563540EC2EFB2BB120CC433001F2230D00006CE8F98BD1991B",
+    "sourceCommit":  "e1f3a390906acf9c8eae92f7afe99a35022e53e5",
+    "integratedPatchSha256":  "06573F4D0EA4B3650E11172285C215F5BDF854D41F7D73465D6D95ACD04FCCBC",
     "sourceFileCount":  1104,
     "modules":  [
                     "lora-manager 1.5.1",
                     "tag-manager 1.0.1",
                     "prompt-generator 1.2.0",
-                    "creative-tools 1.0.1"
+                    "creative-tools 1.1.0"
                 ],
-    "suiteVersion":  "0.5.2"
+    "suiteVersion":  "0.6.0"
 }

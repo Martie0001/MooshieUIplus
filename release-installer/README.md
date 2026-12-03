@@ -1,6 +1,6 @@
-# MooshieUIplus v0.5.2｜Windows 模組管理器（MooshieUI 2.4.19）
+# MooshieUIplus v0.6.0｜Windows 模組管理器（MooshieUI 2.4.19）
 
-本版提供 **Creative Tools 1.0.1**（Phase 0 控制器解耦＋Phase 1 本機 ComfyUI 實機驗收修正），適配 MooshieUI 2.4.19；其他模組維持 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0。管理器版本為 0.5.2，沿用 GitHub 差異更新、Windows `mooshieui://` Deep Link、備份及還原。
+本版提供 **Creative Tools 1.1.0**（Phase 2–3 編輯器互動與創意功能完整升級），適配 MooshieUI 2.4.19；其他模組維持 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0。管理器版本為 0.6.0，沿用 GitHub 差異更新、Windows `mooshieui://` Deep Link、備份及還原。
 
 ## 使用方式
 
@@ -10,7 +10,7 @@ Windows 10／11、.NET Framework 4.x／WPF、PowerShell 5.1、WebView2 必須可
 
 ## 本次實測與限制
 
-- 已完成本機正式部署與 GUI／ComfyUI 驗收（STA UIA 510 介面元素、ComfyUI `/object_info` 28/28 必要節點載入）；完成 Phase 1 本機實機測試（11 擴圖、31 放大＋臉修、22 姿勢辨識與控制、50/60 偵測與遮罩極性、08 Anima 風格參考）。
+- 已完成本機正式部署與 GUI／ComfyUI 驗收（STA UIA `--force-renderer-accessibility` 讀取 223 介面元素、ComfyUI `/object_info` 28/28 必要節點載入、佇列 `0/0`）；完成隔離 Playwright 7 工具全流程 E2E 驗證（模擬後端），並沿用 v0.5.2 Phase 1 本機 RTX 3070 Ti 實機測試結果（11 擴圖、31 放大＋臉修、22 姿勢辨識與控制、50/60 偵測與遮罩極性、08 Anima 風格參考）。
 - 遠端 GPU 沿用上游原生 LoRA 選擇器；Creative Tools AI 操作限本地 ComfyUI，已修正切換遠端 worker 時的介面狀態傳遞。遠端實際連線行為未驗證。
 - AnimaRefAdapter、IPAdapter Plus、相容 CLIP ViT-H／Adapter 權重及 SeedVR2 選用模型仍有缺件；本版不附私人模型，未下載選用模型。
 - 2.4.19 的 28 個必要 ComfyUI 節點與配套節點資源成套封裝；啟動器按 manifest 和實際節點載入狀態判斷，不以 HTTP 200 取代。

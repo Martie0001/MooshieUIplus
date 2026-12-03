@@ -4,11 +4,38 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.2`（MooshieUI 2.4.19）；此前正式發行為 `0.5.1`，最新公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.2 適配 `2.4.19`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.6.0`（MooshieUI 2.4.19）；此前正式發行為 `0.5.2`，最新公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.0 適配 `2.4.19`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.0] — 2026-12-03（MooshieUI 2.4.19）
+
+### 新增功能（Creative Tools 1.1.0｜Phase 2 + Phase 3）
+- **50 智慧去背（`CreativeCutoutEditor.svelte`、`creativeDraft.ts`）**：新增畫布 `0.5x–6x` 滾輪／按鈕縮放、`Space`＋拖曳與中鍵平移、依縮放倍率即時縮放的畫筆游標、`brushHardness`（0–100%）徑向柔邊筆刷、24 步 Undo/Redo 與快捷鍵（`Space`、`Ctrl+Z`、`Ctrl+Y`、`[`、`]`、`X`、`0`）。
+- **60 圖片合成（`creativeRaster.ts`、`creativeDraft.ts`、`CreativeCompositeEditor.svelte`、`CreativeToolsPanel.svelte`）**：新增畫布四角縮放與上方旋轉控制點（按住 `Shift` 15° 吸附）、滑桿 `oninput` 即時預覽（單次拖曳合併為一筆復原紀錄）、圖層 `flipX`／`flipY` 翻轉、7 種 `CREATIVE_BLEND_MODES`（`source-over`、`multiply`、`screen`、`overlay`、`soft-light`、`darken`、`lighten`）、`duplicateLayer`、20 步 Undo/Redo 與方向鍵微調／`Ctrl+Z` 快捷鍵。
+- **22 姿勢控制（`creativePose.ts`、`CreativePoseEditor.svelte`、`CreativeToolsPanel.svelte`、`creativeTools.svelte.ts`）**：新增 FK 子關節連動拖曳（`movePoseJoint`）、COCO-18 左右成對關節鏡像翻轉（`mirrorPosePerson`）、3 組新預設姿勢（`wave`、`looking_back`、`running`，共 8 組）、收藏姿勢 JSON 匯入匯出合併（`mergePoseFavorites`），以及「目前分頁（保留現有骨架與提示詞）」／「新分頁」傳遞模式。
+- **31 色彩後製（`creativeAdjust.ts`、`CreativeAdjustEditor.svelte`）**：新增左右拉桿原圖／後製即時對比（`split`）、Gamma LUT 與徑向暗角（`vignette`）、6 組預設調色組合（`COLOR_ADJUSTMENT_PRESETS`）、單項參數重設（`↺`）與 `normalizeColorAdjustments` 舊版草稿相容正規化。
+- **40 漫畫製作（`CreativeComicEditor.svelte`）**：新增 `2x1` 與 `1x2` 版型（共 6 種）、對話框向上尾端方向（`top-left`／`top-right`）、粗體文字切換、格子互換、複製對話框、24 步 Undo 與快捷鍵（`Delete`／`Ctrl+Z`），以及 `exportCreativePng` 桌面另存對話框支援。
+- **08 參考圖與 11 向外延伸（`creativeTools.svelte.ts`、`CreativeToolsPanel.svelte`、`GenerationPage.svelte`）**：08 支援帶回「目前分頁」並保留 22 姿勢 ControlNet 與提示詞；11 新增 `3:4`／`2:3` 比例預設及可選覆寫提示詞欄位（預設為空，不影響既有生圖預設路徑）。
+
+### 修復與工具更新
+- **22／40 工具列版面防重疊**：為 `CreativePoseEditor.svelte` 與 `CreativeComicEditor.svelte` 工具視窗補上 `shrink-0` 頁尾與寬高限制，修正底部動作按鈕在縮放視窗下可能與設定欄或預覽區重疊的問題。
+- Windows Module Manager 更新為 `0.6.0`（`MooshieUIplus-Manager.exe 0.6.0.0`）；其餘模組（LoRA Manager `1.5.1`、TAG Manager `1.0.1`、Prompt Generator `1.2.0`）維持原版次。
+
+### 實際驗證
+- 前端 `vite build`、`check:i18n`（5,965 keys）、`check:portals`、`svelte-check` 通過（0 errors／96 warnings in 28 files）。
+- 單元、邏輯與幾何回歸測試 **25/25** 通過（`phase3-logic` 4/4、`phase2-logic` 6/6、`keyedRequestQueue` 3/3、`promptWorkflow` 5/5、`verify-creative-geometry` 7/7）。
+- Rust `cargo check --no-default-features --features server` 通過（0 errors，`src-tauri` 0 diff）。
+- Headless Chromium Playwright E2E（隔離本機伺服器掛載實編譯 `dist/`，含 `1x1` 測試 PNG 與 ComfyUI／Ollama 模擬端點）：08、11、22、31、40、50、60 全流程 7 項工具互動通過，0 errors（4 uploads、1 generate、`outpaintPrompt="scenic blue sky"`），並檢視 7 張工具實測截圖（紀錄於 `temp/accept-p03-20261203/acceptance-report.md`）。
+- Tauri production release build 通過（`0` 次 `cargo:rustc-cfg=dev`，ProductVersion／FileVersion `2.4.19`，`107,549,184 bytes`，SHA256 `E0B806E391368D38A12EAF8258F8A62C177B8A38F9F9F4458C8F1E34681681CF`）。
+- 正式本機安裝完成（`Install-MooshieUIplus.ps1` exit 0，部署後 EXE SHA256 與建置一致；0.5.2 舊管理器已備份至 `history/`，新版 Manager `0.6.0.0` SHA256 `C8D4A776BB62C03AC724FEE3A3E83931CB9EEB4305CAF95B4631AC450F57D449`、`--check` exit 0）；本機 ComfyUI `/object_info` 28/28 必要節點載入、佇列 `0/0`；以 `--force-renderer-accessibility` 啟動實機 `comfyui-desktop.exe`，Windows STA UI Automation 讀取 `MooshieUI` 主視窗 223 個介面元素（102 筆不重複文字），確認 Creative Tools 入口可見（`08｜角色／服裝／風格參考`、`40｜漫畫製作`、`50｜智慧去背與遮罩`、`60｜圖片合成`）且無連線拒絕或缺失節點警告，驗收後已結束並確認無殘留程序（`remaining_desktop=0`、`remaining_comfy_python=0`）。
+
+### 已知問題與未驗證範圍
+- 本次 Phase 2–3 的 Playwright 端到端測試使用模擬 ComfyUI／Ollama 端點驗證前端工作流編排，未針對 11 新增覆寫提示詞重跑 ComfyUI 實機 GPU 算圖（11 基底擴圖與主要 AI 節點流程已於 v0.5.2 RTX 3070 Ti 實機驗證）。
+- Qwen Image Edit 多圖參考、SeedVR2 放大（缺少專用權重）、實際遠端 worker 連線與跨機乾淨安裝尚未全面驗收；選用模型未下載。
+- Anima LLLite Pose 在 Turbo 低步數下控制力偏弱；TAG 第三方詞庫再散布授權限制仍適用。
 
 ## [0.5.2] — 2026-12-03（MooshieUI 2.4.19）
 

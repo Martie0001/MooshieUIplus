@@ -7,7 +7,26 @@ export type PosePerson = {
   visible: boolean;
   locked: boolean;
 };
-export type PosePreset = "standing" | "arms_up" | "walking" | "sitting" | "kneeling";
+export type PosePreset = "standing" | "arms_up" | "walking" | "sitting" | "kneeling" | "wave" | "looking_back" | "running";
+
+export const POSE_FK_CHILDREN: Readonly<Record<number, readonly number[]>> = {
+  0: [14, 15, 16, 17],
+  1: [0, 14, 15, 16, 17],
+  2: [3, 4],
+  3: [4],
+  5: [6, 7],
+  6: [7],
+  8: [9, 10],
+  9: [10],
+  11: [12, 13],
+  12: [13],
+};
+
+export const POSE_MIRROR_PAIRS: ReadonlyArray<readonly [number, number]> = [
+  [2, 5], [3, 6], [4, 7],
+  [8, 11], [9, 12], [10, 13],
+  [14, 15], [16, 17],
+];
 
 export const POSE_JOINT_LABELS = [
   "鼻", "頸", "右肩", "右肘", "右腕", "左肩", "左肘", "左腕",
@@ -51,6 +70,25 @@ export function createPosePerson(id: number, cx = 0.5, cy = 0.53, preset: PosePr
     points[6] = [.15, -.07]; points[7] = [.08, .10];
     points[9] = [-.16, .27]; points[10] = [-.06, .36];
     points[12] = [.16, .27]; points[13] = [.06, .36];
+  } else if (preset === "wave") {
+    points[3] = [-.17, -.33]; points[4] = [-.22, -.52];
+    points[6] = [.15, -.05]; points[7] = [.18, .12];
+  } else if (preset === "looking_back") {
+    points[0] = [.04, -.34];
+    points[2] = [-.07, -.22]; points[3] = [-.12, -.05]; points[4] = [-.13, .09];
+    points[5] = [.09, -.23]; points[6] = [.14, -.04]; points[7] = [.11, .11];
+    points[8] = [-.06, .04]; points[9] = [-.08, .23]; points[10] = [-.07, .42];
+    points[11] = [.07, .04]; points[12] = [.11, .22]; points[13] = [.14, .41];
+    points[14] = [.015, -.36]; points[15] = [.06, -.35];
+    points[16] = [-.02, -.35]; points[17] = [.08, -.33];
+  } else if (preset === "running") {
+    points[0] = [.04, -.31]; points[1] = [.02, -.22];
+    points[2] = [-.08, -.22]; points[3] = [-.18, -.10]; points[4] = [-.10, -.01];
+    points[5] = [.11, -.21]; points[6] = [.20, -.12]; points[7] = [.26, -.25];
+    points[8] = [-.06, .04]; points[9] = [.05, .20]; points[10] = [-.09, .36];
+    points[11] = [.07, .04]; points[12] = [-.18, .22]; points[13] = [-.30, .35];
+    points[14] = [.015, -.33]; points[15] = [.065, -.33];
+    points[16] = [-.02, -.32]; points[17] = [.08, -.32];
   }
   // Keep the body proportions in pixel space on both portrait and landscape
   // canvases. Fit the entire preset inside the composition, rather than
@@ -120,6 +158,49 @@ export function scalePosePerson(person: PosePerson, factor: number): PosePoint[]
     x: Math.max(0, Math.min(1, cx + (point.x - cx) * scale)),
     y: Math.max(0, Math.min(1, cy + (point.y - cy) * scale)),
   }));
+}
+
+/** Move a joint with optional hierarchical child follow (FK) clamped to [0, 1]. */
+export function movePoseJoint(
+  person: PosePerson,
+  jointIndex: number,
+  targetX: number,
+  targetY: number,
+  fk = true,
+): PosePoint[] {
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  const origin = person.joints[jointIndex];
+  if (!origin) return person.joints.map(point => ({ ...point }));
+  const nx = clamp(targetX);
+  const ny = clamp(targetY);
+  const dx = nx - origin.x;
+  const dy = ny - origin.y;
+  const followers = fk ? new Set(POSE_FK_CHILDREN[jointIndex] ?? []) : null;
+  return person.joints.map((point, index) => {
+    if (index === jointIndex) return { ...point, x: nx, y: ny };
+    if (followers?.has(index) && point.visible) {
+      return { ...point, x: clamp(point.x + dx), y: clamp(point.y + dy) };
+    }
+    return { ...point };
+  });
+}
+
+/** Mirror a person horizontally around its visible center and swap left/right anatomical pairs. */
+export function mirrorPosePerson(person: PosePerson): PosePoint[] {
+  const visible = person.joints.filter(point => point.visible);
+  const cx = visible.length
+    ? (Math.min(...visible.map(p => p.x)) + Math.max(...visible.map(p => p.x))) / 2
+    : 0.5;
+  const mirrored = person.joints.map(point => ({
+    ...point,
+    x: Math.max(0, Math.min(1, 2 * cx - point.x)),
+  }));
+  for (const [left, right] of POSE_MIRROR_PAIRS) {
+    const tmp = mirrored[left];
+    mirrored[left] = mirrored[right];
+    mirrored[right] = tmp;
+  }
+  return mirrored;
 }
 
 /** JSON remains valid OpenPose COCO-18 and additionally retains editor flags. */
@@ -209,6 +290,26 @@ export function parsePoseFavorites(text: string | null): PoseFavorite[] {
     ids.add(entry.id);
     return entry;
   });
+}
+
+export function mergePoseFavorites(
+  existing: PoseFavorite[],
+  incoming: PoseFavorite[],
+): { merged: PoseFavorite[]; added: number; skipped: number } {
+  const seen = new Set(existing.map(item => item.id));
+  const merged = [...existing];
+  let added = 0;
+  let skipped = 0;
+  for (const item of incoming) {
+    if (seen.has(item.id) || merged.length >= MAX_POSE_FAVORITES) {
+      skipped++;
+      continue;
+    }
+    seen.add(item.id);
+    merged.push(item);
+    added++;
+  }
+  return { merged, added, skipped };
 }
 
 /** Fit the saved composition into another aspect ratio without stretching the skeleton. */
