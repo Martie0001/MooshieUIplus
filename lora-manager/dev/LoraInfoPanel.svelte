@@ -17,8 +17,11 @@
     { key: "style", label: "風格" }, { key: "character", label: "角色" },
     { key: "clothing", label: "服裝" }, { key: "effect", label: "效果" }, { key: "other", label: "其他" },
   ];
-  const call = <T,>(action: string, filename = "", extra: Record<string, unknown> = {}): Promise<T> =>
-    ipcInvoke("lora_info_action", { action, filename, ...extra });
+  const call = <T,>(action: string, filename = "", extra: Record<string, unknown> = {}): Promise<T> => {
+    if (models.targetIsRemote || generation.isNovelAi)
+      return Promise.reject(new Error("LoRA 資訊管理僅支援本機 ComfyUI 模型。"));
+    return ipcInvoke("lora_info_action", { action, filename, ...extra });
+  };
 
   let catalog = $state<Catalog>({ entries: {}, types: {} });
   let selected = $state("");
@@ -49,7 +52,10 @@
     });
   });
 
-  onMount(() => { void refreshCatalog(); });
+  onMount(() => {
+    void refreshCatalog();
+    return () => clearPreview();
+  });
 
   async function refreshCatalog() {
     try {
@@ -218,7 +224,7 @@
   <div class="flex flex-wrap gap-2">
     <input type="search" bind:value={query} placeholder="搜尋 LoRA 名稱或自訂標籤"
       class="min-w-40 flex-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-neutral-100" />
-    <select bind:value={selected} onchange={() => cancel()} aria-label="選擇 LoRA"
+    <select bind:value={selected} onchange={() => cancel()} disabled={busy} aria-label="選擇 LoRA"
       class="min-w-52 flex-2 rounded border border-neutral-700 bg-neutral-800 px-2 py-1.5">
       <option value="">選擇本地 LoRA</option>
       {#each candidates as filename (filename)}

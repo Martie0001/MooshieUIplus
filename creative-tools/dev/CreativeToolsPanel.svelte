@@ -567,6 +567,8 @@
     if (!modelName) return "請先選擇生圖模型";
     if (selected === "reference") {
       if (!referencePlan.plan) return referencePlan.error ?? "請選擇參考圖片";
+      if (referenceTargetTab === "current" && referenceRoute === "anima_style" && generation.controlnetEnabled)
+        return "Anima 風格轉換不能與 ControlNet 姿勢並用，請取消「套用到目前分頁」或先停用姿勢控制。";
       return dependencyReady === true ? null : dependencyMessage ?? "正在確認參考依賴…";
     }
     if (sourceLoading) return "正在讀取圖片…";
@@ -910,12 +912,12 @@
         {#if selected === "reference"}
           <label class="flex items-center gap-1.5 text-neutral-300">
             <input type="checkbox" checked={referenceTargetTab === "current"} onchange={e => referenceTargetTab = e.currentTarget.checked ? "current" : "new"} disabled={blocked} />
-            套用到目前分頁（可保留提示詞並與 22 姿勢並用）
+            套用到目前分頁
           </label>
         {/if}
         {#if busy || referenceUploading !== null || referenceBatchBusy}<p role="status" class="text-indigo-300">{jobId ? "工作已提交，等待生成結果…" : "正在準備…"}</p>
         {:else if actionProblem}<p role="status" class="text-amber-300">{actionProblem}</p>
-        {:else}<p class="text-neutral-400">{selected === "reference" ? (referenceTargetTab === "current" ? (referenceRoute === "anima_style" ? "將套用至目前分頁；注意 Anima 風格轉換與 ControlNet 姿勢控制不並用。" : "將寫入目前分頁並保留既有提示詞與 22 姿勢設定。") : "將開啟新分頁，確認提示詞後即可生成。") : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
+        {:else}<p class="text-neutral-400">{selected === "reference" ? (referenceTargetTab === "current" ? (referenceRoute === "anima_style" ? "Anima 風格轉換不與 ControlNet 姿勢、導引圖、放大及臉修並用。" : "將更新目前分頁的參考設定；請確認提示詞與模型支援的控制方式。") : "將開啟新分頁，確認提示詞後即可生成。") : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
       </div>
       <button class="shrink-0 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
         disabled={blocked || !!actionProblem} onclick={executeSelected}>{busy ? "處理中…" : selected === "reference" ? "帶入生圖" : selected === "outpaint" ? "開始擴圖" : "開始後製"}</button>

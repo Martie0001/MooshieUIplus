@@ -108,6 +108,34 @@ index 0000000..e164a89
 +  assert.deepEqual(started, ["visible"]);
 +  assert.deepEqual(applied, []);
 +});
+diff --git a/scripts/tests/modelAvailability.test.ts b/scripts/tests/modelAvailability.test.ts
+new file mode 100644
+index 0000000..de85fdd
+--- /dev/null
++++ b/scripts/tests/modelAvailability.test.ts
+@@ -0,0 +1,22 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { isExternalModelTarget } from "../../src/lib/utils/modelAvailability.ts";
++
++test("a managed local backend is not an external inventory", () => {
++  assert.equal(isExternalModelTarget(false, "http://127.0.0.1:8188", true, false), false);
++});
++
++test("a separately launched loopback backend with a configured local model root is local", () => {
++  for (const url of ["http://127.0.0.1:18288", "http://localhost:8188", "http://[::1]:8188"]) {
++    assert.equal(isExternalModelTarget(true, url, true, false), false);
++  }
++});
++
++test("external endpoints and explicit remote workers cannot write local sidecars", () => {
++  for (const url of ["https://colab-worker.example", "http://192.168.1.10:8188", "http://localhost.example:8188", "invalid", "file:///tmp"]) {
++    assert.equal(isExternalModelTarget(true, url, true, false), true);
++  }
++  assert.equal(isExternalModelTarget(true, "http://127.0.0.1:18288", false, false), true);
++  assert.equal(isExternalModelTarget(true, "http://127.0.0.1:18288", true, true), true);
++  assert.equal(isExternalModelTarget(false, "http://127.0.0.1:18288", true, true), true);
++});
 diff --git a/scripts/tests/promptWorkflow.test.ts b/scripts/tests/promptWorkflow.test.ts
 new file mode 100644
 index 0000000..e0fb64f
@@ -178,6 +206,30 @@ index 0000000..e0fb64f
 +  differentModel.result.model = "other-model";
 +  assert.equal(rememberPrompt(refreshed, differentModel).length, 2);
 +});
+diff --git a/scripts/tests/sendToTab.test.ts b/scripts/tests/sendToTab.test.ts
+index 0db806f..5ae382f 100644
+--- a/scripts/tests/sendToTab.test.ts
++++ b/scripts/tests/sendToTab.test.ts
+@@ -4,8 +4,19 @@ import {
+   formatTabTargetLabel,
+   listOtherTabTargets,
+   targetModeForTab,
++  sameImageHandoffContext,
+ } from "../../src/lib/utils/sendToTab.ts";
+ 
++test("rejects stale image handoffs when the tab, GPU, model or mode changes", () => {
++  const context = { tabId: "t2", workerId: null, mode: "img2img", checkpoint: "model.safetensors", novelAi: false };
++  assert.equal(sameImageHandoffContext(context, { ...context }), true);
++  assert.equal(sameImageHandoffContext(context, { ...context, tabId: "t3" }), false);
++  assert.equal(sameImageHandoffContext(context, { ...context, workerId: 2 }), false);
++  assert.equal(sameImageHandoffContext(context, { ...context, mode: "inpainting" }), false);
++  assert.equal(sameImageHandoffContext(context, { ...context, checkpoint: "other.safetensors" }), false);
++  assert.equal(sameImageHandoffContext(context, { ...context, novelAi: true }), false);
++});
++
+ test("targetModeForTab preserves inpainting and outpainting and maps others to img2img", () => {
+   assert.equal(targetModeForTab("inpainting"), "inpainting");
+   assert.equal(targetModeForTab("outpainting"), "outpainting");
 diff --git a/src-tauri/src/commands/api.rs b/src-tauri/src/commands/api.rs
 index e5d7885..eea442a 100644
 --- a/src-tauri/src/commands/api.rs
@@ -1032,7 +1084,7 @@ index d490c6a..7a067d5 100644
              let modelspec = if filename.ends_with(".safetensors") {
                  let p = path.clone();
 diff --git a/src/App.svelte b/src/App.svelte
-index 02e2a7d..41056b1 100644
+index 02e2a7d..c97ab72 100644
 --- a/src/App.svelte
 +++ b/src/App.svelte
 @@ -494,7 +494,7 @@
@@ -1044,18 +1096,25 @@ index 02e2a7d..41056b1 100644
          ? generation.loras.filter((l) => l.enabled && l.name).map((l) => l.name)
          : [];
      untrack(() => loraKeywords.setActive(names));
-@@ -978,6 +978,18 @@
+@@ -978,6 +978,25 @@
    // The open page, shared by both layouts: the phone shell binds to it too, so
    // every "go to Generate" below works there as well.
    let currentPage = $state<PrimaryPage>("generate");
 +  let creativeHandoff = $state<{ id: number; image: OutputImage; tool: "reference" | "outpaint" | "pose" | "postprocess" | "cutout" | "composite"; kind?: "character" | "outfit" | "style" } | null>(null);
 +  let creativeHandoffSequence = 0;
++  function consumeCreativeHandoff(id: number) {
++    if (creativeHandoff?.id === id) creativeHandoff = null;
++  }
 +  function sendToCreativeTools(
 +    image: OutputImage,
 +    tool: "reference" | "outpaint" | "pose" | "postprocess" | "cutout" | "composite",
 +    kind?: "character" | "outfit" | "style",
 +  ) {
 +    if (isVideoImage(image)) return;
++    if (generation.mode === "video") {
++      gallery.showToast("請先切換至圖片生圖模式，再使用創作工具。", "warning");
++      return;
++    }
 +    gallery.closeLightbox();
 +    creativeHandoff = { id: ++creativeHandoffSequence, image, tool, kind };
 +    currentPage = "generate";
@@ -1063,11 +1122,40 @@ index 02e2a7d..41056b1 100644
    let generationDoneToast = $state<GenerationDoneToast | null>(null);
  
    function openGenerationWorkspace(workspace: "image" | "video") {
-@@ -1595,6 +1607,27 @@
+@@ -1511,6 +1530,10 @@
+     category: "checkpoints" | "loras",
+     filename: string,
+   ) {
++    if (models.targetIsRemote || generation.isNovelAi) {
++      gallery.showToast("模型封面管理僅支援本機 ComfyUI 模型。", "warning");
++      return;
++    }
+     if (!image.gallery_filename) {
+       gallery.showToast(locale.t("gallery.persisted_only_thumb"), "warning");
+       return;
+@@ -1582,19 +1605,42 @@
+       { label: locale.t("gallery.get_tags"), action: () => interrogateFromGallery(image) },
+       { label: locale.t("gallery.open_in_tagger"), action: () => { void tagger.openWithGalleryImage(image); currentPage = "tagger"; } },
+     ];
+-    if (generation.checkpoint) {
++    const localModelThumbnails = !models.targetIsRemote && !generation.isNovelAi;
++    if (localModelThumbnails && generation.checkpoint) {
++      const checkpoint = generation.checkpoint;
+       items.push({
+         label: locale.t("gallery.use_as_checkpoint_thumb"),
+-        action: () => void setGalleryImageAsModelThumb(image, "checkpoints", generation.checkpoint!),
++        action: () => void setGalleryImageAsModelThumb(image, "checkpoints", checkpoint),
+       });
+     }
+     const thumbLora = generation.loras.find((l) => l.enabled && l.name)?.name;
+-    if (thumbLora) {
++    if (localModelThumbnails && thumbLora) {
+       items.push({
+         label: locale.t("gallery.use_as_lora_thumb"),
          action: () => void setGalleryImageAsModelThumb(image, "loras", thumbLora),
        });
      }
-+    if (!isVideoImage(image)) {
++    if (!isVideoImage(image) && generation.mode !== "video") {
 +      const referenceSlots: { kind: "character" | "outfit" | "style"; label: string }[] =
 +        generation.modelFamily === "anima"
 +          ? [{ kind: "style", label: "畫風" }]
@@ -1091,16 +1179,16 @@ index 02e2a7d..41056b1 100644
      items.push(
        { label: "", action: () => {}, separator: true },
        { label: locale.t("gallery.img2img"), action: () => img2imgImage(image) },
-@@ -4619,7 +4652,7 @@
+@@ -4619,7 +4665,7 @@
      {@render startupBanner(false)}
      <div class="relative flex-1 overflow-hidden md:min-h-0 {currentPage === 'generate' ? '' : 'md:rounded-xl md:bg-neutral-950'}" inert={startup.locked}>
      {#if currentPage === "generate"}
 -      <GenerationPage />
-+      <GenerationPage {creativeHandoff} />
++      <GenerationPage {creativeHandoff} onCreativeHandoffConsumed={consumeCreativeHandoff} />
      {:else if currentPage === "music"}
        <MusicPage {userRole} />
      {:else if currentPage === "model3d" && model3d.enabled}
-@@ -4629,7 +4662,7 @@
+@@ -4629,7 +4675,7 @@
      {:else if currentPage === "comic"}
        <ComicPage />
      {:else if currentPage === "gallery"}
@@ -1405,10 +1493,10 @@ index 0000000..77d36c4
 +</div>
 diff --git a/src/lib/addons/lora-browser/LoraInfoPanel.svelte b/src/lib/addons/lora-browser/LoraInfoPanel.svelte
 new file mode 100644
-index 0000000..bf17d59
+index 0000000..898f3d7
 --- /dev/null
 +++ b/src/lib/addons/lora-browser/LoraInfoPanel.svelte
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,332 @@
 +<script lang="ts">
 +  import { onMount } from "svelte";
 +  import { models } from "../../stores/models.svelte.js";
@@ -1428,8 +1516,11 @@ index 0000000..bf17d59
 +    { key: "style", label: "風格" }, { key: "character", label: "角色" },
 +    { key: "clothing", label: "服裝" }, { key: "effect", label: "效果" }, { key: "other", label: "其他" },
 +  ];
-+  const call = <T,>(action: string, filename = "", extra: Record<string, unknown> = {}): Promise<T> =>
-+    ipcInvoke("lora_info_action", { action, filename, ...extra });
++  const call = <T,>(action: string, filename = "", extra: Record<string, unknown> = {}): Promise<T> => {
++    if (models.targetIsRemote || generation.isNovelAi)
++      return Promise.reject(new Error("LoRA 資訊管理僅支援本機 ComfyUI 模型。"));
++    return ipcInvoke("lora_info_action", { action, filename, ...extra });
++  };
 +
 +  let catalog = $state<Catalog>({ entries: {}, types: {} });
 +  let selected = $state("");
@@ -1460,7 +1551,10 @@ index 0000000..bf17d59
 +    });
 +  });
 +
-+  onMount(() => { void refreshCatalog(); });
++  onMount(() => {
++    void refreshCatalog();
++    return () => clearPreview();
++  });
 +
 +  async function refreshCatalog() {
 +    try {
@@ -1629,7 +1723,7 @@ index 0000000..bf17d59
 +  <div class="flex flex-wrap gap-2">
 +    <input type="search" bind:value={query} placeholder="搜尋 LoRA 名稱或自訂標籤"
 +      class="min-w-40 flex-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-neutral-100" />
-+    <select bind:value={selected} onchange={() => cancel()} aria-label="選擇 LoRA"
++    <select bind:value={selected} onchange={() => cancel()} disabled={busy} aria-label="選擇 LoRA"
 +      class="min-w-52 flex-2 rounded border border-neutral-700 bg-neutral-800 px-2 py-1.5">
 +      <option value="">選擇本地 LoRA</option>
 +      {#each candidates as filename (filename)}
@@ -1839,15 +1933,15 @@ index 0000000..608e7a1
 +}
 diff --git a/src/lib/addons/lora-browser/version.json b/src/lib/addons/lora-browser/version.json
 new file mode 100644
-index 0000000..eae91b5
+index 0000000..b24d79b
 --- /dev/null
 +++ b/src/lib/addons/lora-browser/version.json
 @@ -0,0 +1,6 @@
 +{
 +  "id": "lora-browser",
 +  "name": "LoRA 瀏覽與管理",
-+  "version": "1.5.1",
-+  "description": "保留多重類型、作品資料夾與手動分類；2.4.11 新增本地封面優先、可見項分批載入、請求去重與圖片失敗重試。"
++  "version": "1.5.2",
++  "description": "保留多重類型、作品資料夾與手動分類、本地封面優先與分批載入；隔離本機及遠端 GPU 封面與自訂資訊，避免 NovelAI 顯示不適用的 LoRA 管理入口。"
 +}
 diff --git a/src/lib/addons/prompt-generator/PromptGeneratorPage.svelte b/src/lib/addons/prompt-generator/PromptGeneratorPage.svelte
 new file mode 100644
@@ -2469,7 +2563,7 @@ index d1bfcdf..84c700d 100644
                          class="w-full h-full"
                          title={isVideoImage(image) ? locale.t("gallery.play_video") : image.filename}
 diff --git a/src/lib/components/generation/BottomPanel.svelte b/src/lib/components/generation/BottomPanel.svelte
-index 081268a..6d569c1 100644
+index 081268a..52f142c 100644
 --- a/src/lib/components/generation/BottomPanel.svelte
 +++ b/src/lib/components/generation/BottomPanel.svelte
 @@ -26,6 +26,8 @@
@@ -2490,7 +2584,7 @@ index 081268a..6d569c1 100644
  
    const TAB_KEY = "mooshieui.bottomPanel.activeTab.v1";
  
-@@ -84,19 +86,47 @@
+@@ -84,22 +86,50 @@
      try { localStorage.setItem(TAB_KEY, activeTab); } catch {}
    });
  
@@ -2545,7 +2639,11 @@ index 081268a..6d569c1 100644
 +    let tabs = tabOrder.filter((tab) => allTabs.includes(tab));
      if (!showCheckpointsTab) tabs = tabs.filter((t) => t !== "checkpoints");
      if (generation.isNovelAi) {
-       tabs = tabs.filter((t) => t !== "loras" && t !== "compare" && t !== "schedule");
+-      tabs = tabs.filter((t) => t !== "loras" && t !== "compare" && t !== "schedule");
++      tabs = tabs.filter((t) => t !== "loras" && t !== "lora_info" && t !== "compare" && t !== "schedule");
+     }
+     return tabs;
+   });
 @@ -151,6 +181,8 @@
      schedule: "bottom_panel.tab.schedule",
      timeline: "bottom_panel.tab.timeline",
@@ -2609,11 +2707,12 @@ index 081268a..6d569c1 100644
          {#if tab === "loras" && activeLoraCount > 0}
            <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{activeLoraCount}</span>
          {:else if tab === "images" && sessionImageCount > 0}
-@@ -695,7 +751,15 @@
+@@ -695,8 +751,21 @@
    {#if !collapsed}
    <div class="flex-1 min-h-0 min-w-0 overflow-auto [scrollbar-gutter:stable]">
      {#if activeTab === "loras"}
 -      <LoraGallery cardSize={loraCardSize} onCardSizeChange={(s) => { loraCardSize = s; }} />    {:else if activeTab === "checkpoints"}
+-      <CheckpointGallery />    {:else if activeTab === "images"}
 +      {#if models.targetIsRemote}
 +        <div class="p-4 text-sm text-neutral-300">
 +          <p class="font-semibold">遠端 GPU｜LoRA</p>
@@ -2623,10 +2722,16 @@ index 081268a..6d569c1 100644
 +        <LoraGallery cardSize={loraCardSize} onCardSizeChange={(s) => { loraCardSize = s; }} />
 +      {/if}
 +    {:else if activeTab === "checkpoints"}
-       <CheckpointGallery />    {:else if activeTab === "images"}
++      {#if models.targetIsRemote}
++        <div class="p-4 text-sm text-neutral-300">遠端 GPU 的模型請使用原生模型選擇器或 Model Hub；本機封面與資訊管理不套用至遠端模型。</div>
++      {:else}
++        <CheckpointGallery />
++      {/if}
++    {:else if activeTab === "images"}
        <!-- Storage expiry warning (browser mode) -->
        {#if gallery.hasExpiry}
-@@ -867,6 +931,14 @@
+         <div class="mx-2 mt-1.5 mb-1 px-3 py-2 rounded-lg bg-amber-900/30 border border-amber-700/50 text-amber-300 text-[11px] flex items-center gap-2 shrink-0">
+@@ -867,6 +936,14 @@
        <CharactersPanel />
      {:else if activeTab === "compare"}
        <CompareGrid />
@@ -2641,6 +2746,32 @@ index 081268a..6d569c1 100644
      {:else if activeTab === "notes"}
        <div class="flex flex-col h-full p-2">
          <textarea
+diff --git a/src/lib/components/generation/CheckpointGallery.svelte b/src/lib/components/generation/CheckpointGallery.svelte
+index 8db6f38..6c915e1 100644
+--- a/src/lib/components/generation/CheckpointGallery.svelte
++++ b/src/lib/components/generation/CheckpointGallery.svelte
+@@ -226,6 +226,10 @@
+       return;
+     }
+     try {
++      if (models.targetIsRemote || generation.isNovelAi) {
++        gallery.showToast("模型封面管理僅支援本機 ComfyUI 模型。", "warning");
++        return;
++      }
+       await saveModelSidecarThumbnail({
+         category: "checkpoints",
+         filename: checkpointFilename,
+@@ -255,6 +259,10 @@
+         gallery.showToast(locale.t("checkpoint.sidecar_already_local"), "info");
+         return;
+       }
++      if (models.targetIsRemote || generation.isNovelAi) {
++        gallery.showToast("模型封面管理僅支援本機 ComfyUI 模型。", "warning");
++        return;
++      }
+       await saveModelSidecarThumbnail({
+         category: "checkpoints",
+         filename: checkpointFilename,
 diff --git a/src/lib/components/generation/ControlNetSettings.svelte b/src/lib/components/generation/ControlNetSettings.svelte
 index 26ec8b8..4276cba 100644
 --- a/src/lib/components/generation/ControlNetSettings.svelte
@@ -5519,10 +5650,10 @@ index 0000000..ae038db
 +</section>
 diff --git a/src/lib/components/generation/CreativeToolsPanel.svelte b/src/lib/components/generation/CreativeToolsPanel.svelte
 new file mode 100644
-index 0000000..db2197d
+index 0000000..b0ab41a
 --- /dev/null
 +++ b/src/lib/components/generation/CreativeToolsPanel.svelte
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,926 @@
 +<script lang="ts">
 +  import {
 +    calculateOutpaintGeometry, calculateOutpaintLayout, outpaintAspectTarget,
@@ -6092,6 +6223,8 @@ index 0000000..db2197d
 +    if (!modelName) return "請先選擇生圖模型";
 +    if (selected === "reference") {
 +      if (!referencePlan.plan) return referencePlan.error ?? "請選擇參考圖片";
++      if (referenceTargetTab === "current" && referenceRoute === "anima_style" && generation.controlnetEnabled)
++        return "Anima 風格轉換不能與 ControlNet 姿勢並用，請取消「套用到目前分頁」或先停用姿勢控制。";
 +      return dependencyReady === true ? null : dependencyMessage ?? "正在確認參考依賴…";
 +    }
 +    if (sourceLoading) return "正在讀取圖片…";
@@ -6435,12 +6568,12 @@ index 0000000..db2197d
 +        {#if selected === "reference"}
 +          <label class="flex items-center gap-1.5 text-neutral-300">
 +            <input type="checkbox" checked={referenceTargetTab === "current"} onchange={e => referenceTargetTab = e.currentTarget.checked ? "current" : "new"} disabled={blocked} />
-+            套用到目前分頁（可保留提示詞並與 22 姿勢並用）
++            套用到目前分頁
 +          </label>
 +        {/if}
 +        {#if busy || referenceUploading !== null || referenceBatchBusy}<p role="status" class="text-indigo-300">{jobId ? "工作已提交，等待生成結果…" : "正在準備…"}</p>
 +        {:else if actionProblem}<p role="status" class="text-amber-300">{actionProblem}</p>
-+        {:else}<p class="text-neutral-400">{selected === "reference" ? (referenceTargetTab === "current" ? (referenceRoute === "anima_style" ? "將套用至目前分頁；注意 Anima 風格轉換與 ControlNet 姿勢控制不並用。" : "將寫入目前分頁並保留既有提示詞與 22 姿勢設定。") : "將開啟新分頁，確認提示詞後即可生成。") : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
++        {:else}<p class="text-neutral-400">{selected === "reference" ? (referenceTargetTab === "current" ? (referenceRoute === "anima_style" ? "Anima 風格轉換不與 ControlNet 姿勢、導引圖、放大及臉修並用。" : "將更新目前分頁的參考設定；請確認提示詞與模型支援的控制方式。") : "將開啟新分頁，確認提示詞後即可生成。") : "沿用目前模型設定，結果另存圖庫。"}</p>{/if}
 +      </div>
 +      <button class="shrink-0 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
 +        disabled={blocked || !!actionProblem} onclick={executeSelected}>{busy ? "處理中…" : selected === "reference" ? "帶入生圖" : selected === "outpaint" ? "開始擴圖" : "開始後製"}</button>
@@ -6461,7 +6594,7 @@ index 9a0ec27..c98665c 100644
      {#if progress.isGenerating || repeatRunning}
        <button
 diff --git a/src/lib/components/generation/GenerationPage.svelte b/src/lib/components/generation/GenerationPage.svelte
-index 7de951d..e5f936a 100644
+index 7de951d..09ee288 100644
 --- a/src/lib/components/generation/GenerationPage.svelte
 +++ b/src/lib/components/generation/GenerationPage.svelte
 @@ -1,5 +1,6 @@
@@ -6485,24 +6618,30 @@ index 7de951d..e5f936a 100644
    import ContextMenu from "../ui/ContextMenu.svelte";
    import type { ContextMenuItem } from "../ui/ContextMenu.svelte";
    import InterrogateModal from "./InterrogateModal.svelte";
-@@ -85,10 +93,15 @@
+@@ -85,10 +93,21 @@
  
    interface Props {
      mobileFriendly?: boolean;
 +    creativeHandoff?: CreativeHandoffRequest | null;
++    onCreativeHandoffConsumed?: (id: number) => void;
    }
 -  let { mobileFriendly = false }: Props = $props();
-+  let { mobileFriendly = false, creativeHandoff = null }: Props = $props();
++  let { mobileFriendly = false, creativeHandoff = null, onCreativeHandoffConsumed }: Props = $props();
  
    const storageSuffix = mobileFriendly ? ".mobile" : ".desktop";
 +  const creative = new CreativeToolsController();
 +  $effect(() => {
-+    creative.handleHandoff(creativeHandoff);
++    const request = creativeHandoff;
++    if (!request) return;
++    untrack(() => {
++      creative.handleHandoff(request);
++      onCreativeHandoffConsumed?.(request.id);
++    });
 +  });
    const DIMENSIONS_LAYOUT_KEY = `mooshieui.generation.dimensions.layout.v1${storageSuffix}`;
    const SECTION_LAYOUT_KEY = `mooshieui.generation.sections.layout.v1${storageSuffix}`;
  
-@@ -105,6 +118,7 @@
+@@ -105,6 +124,7 @@
      | "novelai"
      | "naiFaceDetail"
      | "controlnet"
@@ -6510,7 +6649,7 @@ index 7de951d..e5f936a 100644
      | "styleTransfer"
      | "styleRef"
      | "facefix"
-@@ -159,6 +173,7 @@
+@@ -159,6 +179,7 @@
      novelai: "right",
      naiFaceDetail: "right",
      controlnet: "right",
@@ -6518,7 +6657,7 @@ index 7de951d..e5f936a 100644
      styleTransfer: "right",
      styleRef: "right",
      facefix: "right",
-@@ -193,6 +208,7 @@
+@@ -193,6 +214,7 @@
      "novelai",
      "naiFaceDetail",
      "controlnet",
@@ -6526,7 +6665,7 @@ index 7de951d..e5f936a 100644
      "styleTransfer",
      "styleRef",
      "facefix",
-@@ -400,6 +416,7 @@
+@@ -400,6 +422,7 @@
      if (section === "novelai") return locale.t('generation.novelai.title');
      if (section === "naiFaceDetail") return locale.t('generation.nai_face_detail.title');
      if (section === "controlnet") return locale.t('generation.controlnet.title');
@@ -6534,7 +6673,7 @@ index 7de951d..e5f936a 100644
      if (section === "facefix") return locale.t('generation.facefix.title');
      if (section === "styleTransfer") return locale.t('generation.style_transfer.title');
      if (section === "styleRef") return locale.t('generation.style_ref.title');
-@@ -474,6 +491,7 @@
+@@ -474,6 +497,7 @@
    let samplerSectionOpen = $state(savedCollapse.sampler !== false);
    let novelaiSectionOpen = $state(savedCollapse.novelai !== false);
    let controlnetSectionOpen = $state(savedCollapse.controlnet !== false);
@@ -6542,7 +6681,7 @@ index 7de951d..e5f936a 100644
    let styleTransferSectionOpen = $state(savedCollapse.styleTransfer !== false);
    let styleRefSectionOpen = $state(savedCollapse.styleRef !== false);
    let naiFaceDetailSectionOpen = $state(savedCollapse.naiFaceDetail !== false);
-@@ -566,6 +584,7 @@
+@@ -566,6 +590,7 @@
        sampler: samplerSectionOpen,
        novelai: novelaiSectionOpen,
        controlnet: controlnetSectionOpen,
@@ -6550,22 +6689,22 @@ index 7de951d..e5f936a 100644
        styleTransfer: styleTransferSectionOpen,
        styleRef: styleRefSectionOpen,
        naiFaceDetail: naiFaceDetailSectionOpen,
-@@ -984,6 +1003,14 @@
+@@ -984,6 +1009,14 @@
        ...(!isVideoImage(image) && sendToTabChildren.length > 0
          ? [{ label: locale.t('generation.tabs.send_to_tab'), children: sendToTabChildren }]
          : []),
-+      { label: "送到 creative-tools｜08 參考圖", action: () => creative.selectReference(image) },
-+      { label: "送到 creative-tools｜向外延伸", action: () => creative.selectSource(image, "outpaint") },
-+      { label: "送到 creative-tools｜姿勢參考", action: () => creative.selectSource(image, "pose") },
-+      { label: "送到 creative-tools｜後製", action: () => creative.selectSource(image, "postprocess") },
-+      ...(!isVideoImage(image) ? [
++      ...(!isVideoImage(image) && generation.mode !== "video" ? [
++        { label: "送到 creative-tools｜08 參考圖", action: () => creative.selectReference(image) },
++        { label: "送到 creative-tools｜向外延伸", action: () => creative.selectSource(image, "outpaint") },
++        { label: "送到 creative-tools｜姿勢參考", action: () => creative.selectSource(image, "pose") },
++        { label: "送到 creative-tools｜後製", action: () => creative.selectSource(image, "postprocess") },
 +        { label: "送到 creative-tools｜50 去背", action: () => creative.selectSource(image, "cutout") },
 +        { label: "送到 creative-tools｜60 圖片合成", action: () => creative.selectSource(image, "composite") },
 +      ] : []),
        // NovelAI only, and only with a key: the entry is hidden rather than
        // disabled, because there is nothing the user can do about it from here.
        ...(directorToolsAvailable()
-@@ -1859,6 +1886,7 @@
+@@ -1859,6 +1892,7 @@
    });
  
    onDestroy(() => {
@@ -6573,7 +6712,7 @@ index 7de951d..e5f936a 100644
      if (pasteHandler) window.removeEventListener("paste", pasteHandler);
      if (windowDragOverHandler) window.removeEventListener("dragover", windowDragOverHandler);
      if (windowDropHandler) window.removeEventListener("drop", windowDropHandler);
-@@ -1936,6 +1964,7 @@
+@@ -1936,6 +1970,7 @@
                aria-selected={generation.mode === mode.id}
                onclick={() => {
                  generation.mode = mode.id;
@@ -6581,7 +6720,7 @@ index 7de951d..e5f936a 100644
                  if (mode.id !== "inpainting") canvas.isCanvasMode = false;
                }}
                class="h-8 px-3.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-colors {generation.mode === mode.id
-@@ -2502,6 +2531,32 @@
+@@ -2502,6 +2537,33 @@
      </div>
    {/snippet}
  
@@ -6602,6 +6741,7 @@ index 7de951d..e5f936a 100644
 +            <button
 +              type="button"
 +              class="w-full rounded-lg border px-2.5 py-2 text-left text-xs transition-colors {creative.open && creative.tool === tool.id ? 'border-indigo-400 bg-indigo-600/20 text-indigo-100' : 'border-neutral-700 bg-neutral-800/60 text-neutral-300 hover:border-indigo-500 hover:text-white'}"
++              disabled={generation.mode === "video"}
 +              onclick={() => creative.openTool(tool.id as CreativeTool)}
 +            >{tool.label}</button>
 +          {/each}
@@ -6614,7 +6754,7 @@ index 7de951d..e5f936a 100644
    {#snippet renderSection(section: SectionId)}
      {#if section === "dimensions"}
        {@render dimensionsSection()}
-@@ -2527,6 +2582,8 @@
+@@ -2527,6 +2589,8 @@
        {@render naiFaceDetailSection()}
      {:else if section === "controlnet"}
        {@render controlnetSection()}
@@ -6623,7 +6763,7 @@ index 7de951d..e5f936a 100644
      {:else if section === "styleTransfer"}
        {@render styleTransferSection()}
      {:else if section === "styleRef"}
-@@ -2587,6 +2644,7 @@
+@@ -2587,6 +2651,7 @@
                    aria-selected={generation.mode === mode.id}
                    onclick={() => {
                      generation.mode = mode.id;
@@ -6631,7 +6771,7 @@ index 7de951d..e5f936a 100644
                      if (mode.id !== "inpainting") canvas.isCanvasMode = false;
                    }}
                    class="h-9 min-w-0 flex-1 truncate rounded-lg px-1.5 text-xs font-medium transition-colors {generation.mode === mode.id
-@@ -2705,11 +2763,63 @@
+@@ -2705,11 +2770,63 @@
      {#if !mobileFriendly}
        {@render previewTopBar()}
      {/if}
@@ -6698,7 +6838,7 @@ index 7de951d..e5f936a 100644
          <!-- Preview area -->
          <div
 diff --git a/src/lib/components/generation/LoraGallery.svelte b/src/lib/components/generation/LoraGallery.svelte
-index a2e2d87..8a8445b 100644
+index a2e2d87..1a57ae1 100644
 --- a/src/lib/components/generation/LoraGallery.svelte
 +++ b/src/lib/components/generation/LoraGallery.svelte
 @@ -1,6 +1,9 @@
@@ -7182,9 +7322,9 @@ index a2e2d87..8a8445b 100644
      } finally {
 -      loading = { ...loading, [filename]: false };
 +      if (isCurrent()) detailsLoading = { ...detailsLoading, [filename]: false };
-+    }
-+  }
-+
+     }
+   }
+ 
 +  function invalidateLoraCache(filename: string, persist = true) {
 +    localQueue.invalidate(filename);
 +    detailsQueue.invalidate(filename);
@@ -7196,12 +7336,12 @@ index a2e2d87..8a8445b 100644
 +    const previous = cache[filename];
 +    if (previous) {
 +      cache = { ...cache, [filename]: { ...previous, fetchedAt: 0, detailsFetchedAt: null } };
-     }
++    }
 +    if (persist) saveCache();
 +    // enqueue waits for an invalidated in-flight request before starting its replacement.
 +    localQueue.enqueue(filename, filename === selectedLora);
-   }
- 
++  }
++
    function refetchLora(filename: string) {
      loraInfoAccessBlocked = null;
 -    delete cache[filename];
@@ -7284,7 +7424,29 @@ index a2e2d87..8a8445b 100644
    async function setSidecarFromPreview(loraFilename: string) {
      const url = currentImageUrl(loraFilename);
      if (!url) {
-@@ -497,7 +779,10 @@
+@@ -418,6 +700,10 @@
+         gallery.showToast(locale.t("checkpoint.sidecar_already_local"), "info");
+         return;
+       }
++      if (models.targetIsRemote || generation.isNovelAi) {
++        gallery.showToast("LoRA 封面管理僅支援本機 ComfyUI 模型。", "warning");
++        return;
++      }
+       await saveModelSidecarThumbnail({
+         category: "loras",
+         filename: loraFilename,
+@@ -448,6 +734,10 @@
+       return;
+     }
+     try {
++      if (models.targetIsRemote || generation.isNovelAi) {
++        gallery.showToast("LoRA 封面管理僅支援本機 ComfyUI 模型。", "warning");
++        return;
++      }
+       await saveModelSidecarThumbnail({
+         category: "loras",
+         filename: loraFilename,
+@@ -497,7 +787,10 @@
    }
  
    function addTriggerWord(loraName: string, word: string) {
@@ -7296,7 +7458,7 @@ index a2e2d87..8a8445b 100644
      generation.saveSettings();
    }
  
-@@ -506,58 +791,83 @@
+@@ -506,58 +799,83 @@
      return locale.formatCompactCountUpperK(n);
    }
  
@@ -7423,7 +7585,7 @@ index a2e2d87..8a8445b 100644
      <div class="flex items-center gap-2">
        <select
          bind:value={selectedPresetId}
-@@ -618,11 +928,26 @@
+@@ -618,11 +936,26 @@
      {#if presetError}
        <p class="text-amber-300">{presetError}</p>
      {/if}
@@ -7452,7 +7614,7 @@ index a2e2d87..8a8445b 100644
    <div class="px-2 pt-1 pb-0.5 shrink-0">
      {#if !civitaiScan.running && !civitaiScan.summary && !civitaiScan.progress}
        <button
-@@ -701,54 +1026,51 @@
+@@ -701,54 +1034,51 @@
      {/if}
    </div>
  
@@ -7546,7 +7708,7 @@ index a2e2d87..8a8445b 100644
    </div>
  
    {#if loraInfoAccessBlocked}
-@@ -758,9 +1080,7 @@
+@@ -758,9 +1088,7 @@
          <button
            type="button"
            class="shrink-0 text-amber-100 underline hover:text-white"
@@ -7557,7 +7719,7 @@ index a2e2d87..8a8445b 100644
          >
            {locale.t("common.retry")}
          </button>
-@@ -772,20 +1092,25 @@
+@@ -772,20 +1100,25 @@
      <div class="flex items-center justify-center flex-1 text-neutral-500 text-xs">
        <p class="max-w-sm px-4 text-center">{locale.t(videoMode ? 'lora.no_h3_loras' : 'lora.no_loras')}</p>
      </div>
@@ -7589,7 +7751,7 @@ index a2e2d87..8a8445b 100644
          {@const imgCount = getDisplayImages(loraName).length}
          {@const imgIdx = imageIndex[loraName] ?? 0}
          {@const isSelected = selectedLora === loraName}
-@@ -797,7 +1122,7 @@
+@@ -797,7 +1130,7 @@
            class="aspect-[3/4] flex flex-col rounded-lg border bg-neutral-900/60 overflow-hidden transition-colors cursor-pointer group {enabled
              ? 'border-indigo-500/60 ring-1 ring-indigo-500/20'
              : isSelected ? 'border-neutral-600' : 'border-neutral-800 hover:border-neutral-700'}"
@@ -7598,7 +7760,7 @@ index a2e2d87..8a8445b 100644
          >
            <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
            <!-- Image area -->
-@@ -809,19 +1134,28 @@
+@@ -809,19 +1142,28 @@
                  {locale.t('lora.on')}
                </div>
              {/if}
@@ -7632,7 +7794,7 @@ index a2e2d87..8a8445b 100644
              {:else if error}
                <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-2">
                  <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-neutral-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-@@ -908,6 +1242,8 @@
+@@ -908,6 +1250,8 @@
                    {displayName(loraName)}
                  </h4>
                </button>
@@ -7641,7 +7803,7 @@ index a2e2d87..8a8445b 100644
                {#if info?.civitai_model_id}
                  <a
                    href={civitaiModelPageUrl(info.civitai_model_id, info.civitai_nsfw)}
-@@ -969,7 +1305,6 @@
+@@ -969,7 +1313,6 @@
                  {/if}
                </div>
              {/if}
@@ -7649,7 +7811,7 @@ index a2e2d87..8a8445b 100644
            </div>
          </div>
      {/snippet}
-@@ -1005,8 +1340,38 @@
+@@ -1005,8 +1348,38 @@
        </div>
      {/snippet}
  
@@ -7690,7 +7852,7 @@ index a2e2d87..8a8445b 100644
          <div class="space-y-0.5">
            {#each loraTree.folders as folder (folder.path)}
              {@render folderGroup(folder, 0)}
-@@ -1021,11 +1386,117 @@
+@@ -1021,11 +1394,117 @@
          </div>
        {:else}
          <div class="grid gap-2.5" style="grid-template-columns: repeat(auto-fill, minmax({cardSize}px, 1fr));">
@@ -7951,10 +8113,10 @@ index a945c96..e03c6b9 100644
    private cancelBuiltinSwap() {
 diff --git a/src/lib/stores/creativeTools.svelte.ts b/src/lib/stores/creativeTools.svelte.ts
 new file mode 100644
-index 0000000..29a77cc
+index 0000000..061d6cf
 --- /dev/null
 +++ b/src/lib/stores/creativeTools.svelte.ts
-@@ -0,0 +1,1094 @@
+@@ -0,0 +1,1112 @@
 +import { tick } from "svelte";
 +import { generation, EDIT_REFERENCE_SLOTS } from "./generation.svelte.js";
 +import { models } from "./models.svelte.js";
@@ -8221,6 +8383,10 @@ index 0000000..29a77cc
 +  }
 +
 +  selectReference(image: OutputImage, kind: ReferenceKind = this.referencePickTarget): void {
++    if (isVideoImage(image) || generation.mode === "video") {
++      gallery.showToast("參考圖工具只支援靜態圖片，請先切換至圖片生圖模式。", "warning");
++      return;
++    }
 +    if (this.busy || this.referenceUploading) {
 +      gallery.showToast("創作工具正在處理，請稍後再更換參考圖。", "error");
 +      return;
@@ -8386,10 +8552,16 @@ index 0000000..29a77cc
 +        generation.positivePrompt = [plan.instructions, userPrompt].filter(Boolean).join("\n");
 +        this.lastReferencePrompt = plan.instructions;
 +      } else if (plan.route === "anima_style") {
++        if (targetTab === "current" && generation.controlnetEnabled) {
++          throw new Error("Anima 風格轉換不能與 ControlNet 姿勢並用；請使用新分頁，或先停用目前分頁的姿勢控制。");
++        }
 +        if (!(await checkStyleTransferNodesReady())) {
 +          throw new Error(
 +            "Anima 風格轉換需要 Untwisting RoPE 與 ImageScaleToTotalPixelsX 節點，尚未確認可用",
 +          );
++        }
++        if (targetTab === "current" && generation.controlnetEnabled) {
++          throw new Error("目前分頁已啟用 ControlNet；請改用新分頁。");
 +        }
 +        prepareHandoffTab();
 +        if (targetTab === "new" || generation.mode !== "txt2img") {
@@ -8459,7 +8631,11 @@ index 0000000..29a77cc
 +      gallery.showToast(
 +        `08 參考圖片已帶入${targetLabel}；` +
 +          (targetTab === "current"
-+            ? "已保留原提示詞及姿勢設定，確認後按「生成」。"
++            ? (plan.route === "anima_style"
++              ? "Anima 風格轉換已啟用，姿勢、導引圖、放大及臉修不並用；請確認設定後按「生成」。"
++              : plan.route === "qwen_edit"
++                ? "已更新參考圖片與編輯指令，請確認目前分頁設定後按「生成」。"
++                : "請確認目前分頁的提示詞及參考設定後按「生成」。")
 +            : "原工作分頁保留，確認設定後按「生成」。"),
 +        "success",
 +      );
@@ -8512,6 +8688,10 @@ index 0000000..29a77cc
 +  }
 +
 +  selectSource(image: OutputImage, tool: CreativeTool): void {
++    if (isVideoImage(image) || generation.mode === "video") {
++      gallery.showToast("創作工具只支援靜態圖片，請先切換至圖片生圖模式。", "warning");
++      return;
++    }
 +    if (this.busy || this.referenceUploading) {
 +      gallery.showToast("創作工具正在處理，請在本次工作完成後更換圖片。", "error");
 +      return;
@@ -9094,21 +9274,53 @@ index 782ca98..01a0151 100644
        input_image: this.inputImage,
        mask_image: this.maskImage,
 diff --git a/src/lib/stores/models.svelte.ts b/src/lib/stores/models.svelte.ts
-index 1d57073..2d1b784 100644
+index 1d57073..1df3490 100644
 --- a/src/lib/stores/models.svelte.ts
 +++ b/src/lib/stores/models.svelte.ts
-@@ -101,6 +101,11 @@ class ModelsStore {
+@@ -8,7 +8,7 @@ import {
+   listModelFiles,
+ } from "../utils/api.js";
+ import type { GpuWorkerStatus } from "../types/index.js";
+-import { localOnlyModels } from "../utils/modelAvailability.js";
++import { isExternalModelTarget, localOnlyModels } from "../utils/modelAvailability.js";
+ 
+ class ModelsStore {
+   checkpoints = $state<string[]>([]);
+@@ -31,6 +31,7 @@ class ModelsStore {
+   loading = $state(false);
+   remote = $state(false);
+   serverUrl = $state("");
++  private localComfyPathConfigured = $state(false);
+   workers = $state<GpuWorkerStatus[]>([]);
+   activeWorkerId = $state<number | null>(null);
+   cacheScope = $state("");
+@@ -101,6 +102,18 @@ class ModelsStore {
      return this.workers.filter((w) => w.status !== "disabled");
    }
  
-+  /** True while a remote inventory is active or an explicitly selected remote worker is refreshing. */
++  /** Foreign model inventory, not a separately launched loopback ComfyUI.
++   * Keep upstream's remote connection mode unchanged for server lifecycle/downloads.
++   */
 +  get targetIsRemote(): boolean {
-+    return this.remote || this.workers.some((worker) => worker.id === this.activeWorkerId && worker.is_remote);
++    return isExternalModelTarget(
++      this.remote,
++      this.serverUrl,
++      this.localComfyPathConfigured,
++      this.workers.some((worker) => worker.id === this.activeWorkerId && worker.is_remote),
++    );
 +  }
 +
    /** Show the Target GPU selector only when at least one remote/on-demand worker is enabled. */
    get hasSelectableWorkers(): boolean {
      return this.enabledWorkers.some((w) => w.on_demand || w.is_remote);
+@@ -178,6 +191,7 @@ class ModelsStore {
+       }
+       this.remote = config.server_mode === "remote" || Boolean(selectedWorker?.is_remote);
+       this.serverUrl = selectedWorker?.remote_url ?? config.server_url;
++      this.localComfyPathConfigured = Boolean(config.comfyui_path?.trim());
+       this.cacheScope = cacheScope;
+       console.log("ModelsStore: fetching models...");
+       // Text encoders may live in either `text_encoders/` (modern split-file
 diff --git a/src/lib/utils/api.ts b/src/lib/utils/api.ts
 index 7cc06a8..02e851d 100644
 --- a/src/lib/utils/api.ts
@@ -10539,6 +10751,82 @@ index 0000000..61150c1
 +  }
 +  return { ready: true, message: "IP-Adapter Plus 節點及相容權重已偵測；實際生成效果尚未驗收。" };
 +}
+diff --git a/src/lib/utils/galleryActions.ts b/src/lib/utils/galleryActions.ts
+index 0c030f7..72613ec 100644
+--- a/src/lib/utils/galleryActions.ts
++++ b/src/lib/utils/galleryActions.ts
+@@ -16,7 +16,7 @@ import {
+   MAX_INPUT_PIXELS_INPAINT,
+   normalizeGenerationInputBytes,
+ } from "./editImagePreparation.js";
+-import { formatTabTargetLabel, targetModeForTab } from "./sendToTab.js";
++import { formatTabTargetLabel, targetModeForTab, sameImageHandoffContext, type ImageHandoffContext } from "./sendToTab.js";
+ import { fileToNovelAiBase64 } from "./novelaiImage.js";
+ import {
+   NAI_REF_STYLE,
+@@ -401,6 +401,15 @@ export async function sendImageToTab(
+   const targetTab = strip[targetIndex]!;
+   const info = generationTabs.label(targetTab);
+   const targetMode = targetModeForTab(info.mode);
++  const captureContext = (): ImageHandoffContext => ({
++    tabId: generationTabs.activeId,
++    workerId: generation.targetWorker,
++    mode: generation.mode,
++    checkpoint: generation.checkpoint,
++    novelAi: generation.isNovelAi,
++  });
++  const initialContext = captureContext();
++  let unusedPreviewUrl: string | null = null;
+ 
+   try {
+     let rawBytes: number[];
+@@ -420,19 +429,37 @@ export async function sendImageToTab(
+       targetMode === "img2img" ? undefined : MAX_INPUT_PIXELS_INPAINT,
+     );
+ 
++    unusedPreviewUrl = normalized.previewUrl;
++    if (!sameImageHandoffContext(initialContext, captureContext()) ||
++        !generationTabs.stripTabs.some((tab) => tab.id === targetTabId)) {
++      gallery.showToast("工作分頁或 GPU 已變更，請重新選擇圖片交接目標。", "warning");
++      return false;
++    }
+     generationTabs.switchTo(targetTabId);
+     await tick();
++    if (generationTabs.activeId !== targetTabId) {
++      gallery.showToast("目標分頁已變更，請重新選擇圖片交接目標。", "warning");
++      return false;
++    }
+ 
++    const destination = captureContext();
+     const upload = await uploadImageBytes(
+       normalized.bytes,
+       normalized.filename,
+-      generation.isNovelAi,
++      destination.novelAi,
++      destination.novelAi ? null : destination.workerId,
+     );
+ 
++    if (!sameImageHandoffContext(destination, captureContext())) {
++      gallery.showToast("工作分頁或 GPU 已變更，未套用本次圖片。", "warning");
++      return false;
++    }
++
+     generation.inputImage = upload.name;
+     canvas.clearStaging();
+     canvas.clearInpaintSession();
+     canvas.setReferenceImage(normalized.previewUrl);
++    unusedPreviewUrl = null;
+ 
+     if (targetMode === "img2img") {
+       if (generation.mode !== "img2img") {
+@@ -484,5 +511,7 @@ export async function sendImageToTab(
+     console.error("Send to tab failed:", e);
+     gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+     return false;
++  } finally {
++    if (unusedPreviewUrl) URL.revokeObjectURL(unusedPreviewUrl);
+   }
+ }
 diff --git a/src/lib/utils/keyedRequestQueue.ts b/src/lib/utils/keyedRequestQueue.ts
 new file mode 100644
 index 0000000..dd465d5
@@ -10616,3 +10904,56 @@ index 0000000..dd465d5
 +    },
 +  };
 +}
+diff --git a/src/lib/utils/modelAvailability.ts b/src/lib/utils/modelAvailability.ts
+index 729a325..c507619 100644
+--- a/src/lib/utils/modelAvailability.ts
++++ b/src/lib/utils/modelAvailability.ts
+@@ -21,3 +21,24 @@ export function resolveAvailableModel(
+ export function localOnlyModels(local: readonly string[], available: readonly string[]): string[] {
+   return local.filter((name) => !resolveAvailableModel(name, available));
+ }
++
++/** A separately started local ComfyUI can use upstream's "remote" connection mode.
++ * Only explicit remote workers or external endpoints are foreign model inventories.
++ */
++export function isExternalModelTarget(
++  remoteConnection: boolean,
++  serverUrl: string,
++  localComfyPathConfigured: boolean,
++  explicitRemoteWorker: boolean,
++): boolean {
++  if (explicitRemoteWorker) return true;
++  if (!remoteConnection) return false;
++  if (!localComfyPathConfigured) return true;
++  try {
++    const url = new URL(serverUrl);
++    return !((url.protocol === "http:" || url.protocol === "https:") &&
++      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
++  } catch {
++    return true;
++  }
++}
+diff --git a/src/lib/utils/sendToTab.ts b/src/lib/utils/sendToTab.ts
+index 4e82edb..2f66b82 100644
+--- a/src/lib/utils/sendToTab.ts
++++ b/src/lib/utils/sendToTab.ts
+@@ -1,5 +1,19 @@
+ export type SendToTabMode = "img2img" | "inpainting" | "outpainting";
+ 
++export interface ImageHandoffContext {
++  tabId: string;
++  workerId: number | null;
++  mode: string;
++  checkpoint: string | null;
++  novelAi: boolean;
++}
++
++/** An asynchronous image upload must never overwrite a different tab or GPU target. */
++export function sameImageHandoffContext(a: ImageHandoffContext, b: ImageHandoffContext): boolean {
++  return a.tabId === b.tabId && a.workerId === b.workerId &&
++    a.mode === b.mode && a.checkpoint === b.checkpoint && a.novelAi === b.novelAi;
++}
++
+ export interface TabTarget {
+   id: string;
+   /** 1-based tab position in the strip, matching the UI badge. */

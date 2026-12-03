@@ -200,15 +200,15 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.21`nCreative Tools 1.1.1 與 LoRA Manager 1.5.1 保留既有本機功能；遠端 GPU（含 Colab）使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.21`nCreative Tools 1.1.2 與 LoRA Manager 1.5.2：修正本機／遠端 GPU 及分頁交接相容性；遠端 GPU（含 Colab）使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
 foreach ($item in @(
-  @("LoRA Manager","1.5.1","LoRA 多重分類、服裝與資料夾篩選、本地封面載入"),
+  @("LoRA Manager","1.5.2","LoRA 多重分類、作品資料夾、本地封面與遠端隔離"),
   @("TAG Manager","1.0.1","中英 TAG 對照與提示"),
   @("Prompt Generator","1.2.0","提示詞套用、追加、還原及近期紀錄；AI 功能需另裝 Ollama"),
-  @("Creative Tools","1.1.1","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；相容 2.4.21")
+  @("Creative Tools","1.1.2","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；修正分頁與 GPU 交接")
 )) {
   $row = $table.NewRow()
   $row["Name"]=$item[0];$row["ModuleVersion"]=$item[1];$row["Description"]=$item[2]

@@ -4,11 +4,33 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.6.1`（MooshieUI 2.4.21）；此前正式發行為 `0.6.0`，最新公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.1 適配 `2.4.21`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.2`（MooshieUI 2.4.21），公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.2 維持 `2.4.21`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.2] — 2026-12-03（MooshieUI 2.4.21）
+
+### 模組相容性修正
+- LoRA Manager 1.5.2：圖庫、LoRA 與 Checkpoint 封面入口隔離本機及外部 GPU；阻止舊介面在切換遠端後修改本機封面；NovelAI 隱藏 LoRA 資訊分頁。LoRA 資訊載入／儲存期間固定選取，離開頁面釋放預覽 URL。
+- Creative Tools 1.1.2：08 Anima 風格轉換與已啟用的 ControlNet 姿勢衝突時阻止直接套用目前分頁，改用新分頁或先停用姿勢；更正套用提示，防止圖庫交接重複觸發，排除影片來源及影片模式的圖片工具入口。
+- 跨分頁 Send to tab：比對非同步圖片準備及上傳前後的分頁、GPU、模型、模式與 NovelAI 狀態，明確傳入目標 Worker；失效的預覽 URL 回收，不將圖片寫入已切換的工作分頁。
+- 分開上游遠端連線模式與外部模型來源。本機 loopback 連線可搭配本機 ComfyUI 路徑；localhost/127.0.0.1/[::1] 且有本機路徑的非明確遠端 Worker 可使用本機模組。保留上游 server lifecycle/download 的 remote 語意；外部端點與明確遠端 Worker 仍隔離。
+- TAG Manager 1.0.1、Prompt Generator 1.2.0 與 Module Manager EXE 0.6.1 維持原版；候選管理器腳本的模組版本顯示同步更新。
+
+### 實際驗證
+- 來源提交 `284693e83d92394eb7a8c830090f5ac02ea2e2f9`；15 個變更檔案及四個模組鏡像檔案同步，完整整合補丁反向套用檢查通過。
+- 相關邏輯測試 54/54 通過；新增本機 loopback 與外部遠端區分 3/3，合計 57/57。Prompt Generator 套用與還原測試通過。
+- Vite production build、i18n、Portal、Svelte check 通過（最終源碼 0 errors／96 warnings；i18n 與 Portal 在先前同批 UI 變更完成後通過，最後僅更動模型來源判斷）。
+- 隔離 headless Chrome 使用本版實際 dist 及模擬 ComfyUI 端點：loopback 模式 LoRA 資訊與 Creative Tools 開放、外部模式正確隔離，2/2，0 page errors；已關閉本次瀏覽器與伺服器。
+- 隔離前端圖庫交接測試通過：首次傳圖、離開後返回生圖頁不重播舊請求、再次傳圖正常，0 page errors；測試瀏覽器及伺服器已關閉。
+- Tauri optimized release 候選 EXE 建置成功（exit 0，7 warnings，5m 59s）；ProductVersion／FileVersion `2.4.21`，108,275,200 bytes，SHA256 `BC992753A8B367C3C86E96AA04994D5DB447391F88AF42C3BE0397D06156F5E2`。本次沿用候選 EXE，未重新編譯。
+- A／B 與 Manager 暫存內容已建立，安裝器 `-VerifyOnly` 通過且未修改舊 EXE，兩份 Manager `--check` exit 0。正式部署成功，部署 EXE SHA256 與候選一致；Manager 0.6.1.0 SHA256 `ED794B0D91E403271213F5ADCFB200B92E0E2C8A79D279AB2F527398BA0D100A`，舊 EXE 及管理器已備份。
+- 本機實機 `/object_info` 28/28 必要節點載入、佇列 0/0；Windows STA UIA 確認主視窗 292 個元素、162 筆不重複文字及 Creative Tools 入口。正式設定檔 SHA256 前後相同，驗收程序已回收（`CLEANUP_OK=True`）。
+
+### 已知限制
+- 未實際連接外部 GPU 或 Colab，未重跑 GPU 生圖、跨機安裝及未驗證選用模型。Anima 目前分頁衝突及單次圖片交接的實機完整互動仍需確認；本次以原始碼修正、邏輯與隔離前端驗收為依據。
 
 ## [0.6.1] — 2026-12-03（MooshieUI 2.4.21）
 
@@ -24,7 +46,7 @@
 - 隔離 Playwright 使用本版實際 dist（模擬 ComfyUI／Ollama 端點）七項 Creative Tools 流程通過：4 uploads、1 generate、擴圖提示詞覆寫正確、0 errors，已關閉本次瀏覽器和測試伺服器。
 - Rust `cargo check --no-default-features --features server` 通過（exit 0，13 warnings）；Tauri 正式 Release 建置通過（exit 0，7 warnings，`cargo:rustc-cfg=dev` 0 次），ProductVersion／FileVersion `2.4.21`，108,271,104 bytes，SHA256 `56A79837BEC406E90FCA6852AEE86C88C3B91E4857D269ADCBC3FCD77A063651`。
 - A／B 安裝包候選封裝完成，舊 2.4.19 EXE 的 `-VerifyOnly` 驗證通過且未改動原檔；Manager `0.6.1.0`，SHA256 `ED794B0D91E403271213F5ADCFB200B92E0E2C8A79D279AB2F527398BA0D100A`，`--check` exit 0。
-- 正式本機安裝完成（exit 0、部署 EXE 與建置雜湊一致），0.6.0 EXE 和管理器均已備份；本機 `/object_info` 28/28 必要節點載入、佇列 0/0；實機 Windows STA UI Automation 確認 MooshieUI 主視窗 292 個元素、162 筆不重複文字及 Creative Tools 入口。驗收後確認 `remaining_desktop=0`、`remaining_comfy_python=0`。本機驗收結果如上；正式發布狀態以本版 GitHub Release 為準。
+- 正式本機安裝完成（exit 0、部署 EXE 與建置雜湊一致），0.6.0 EXE 和管理器均已備份；本機 `/object_info` 28/28 必要節點載入、佇列 0/0；實機 Windows STA UI Automation 確認 MooshieUI 主視窗 292 個元素、162 筆不重複文字及 Creative Tools 入口。驗收後確認 `remaining_desktop=0`、`remaining_comfy_python=0`。2026-12-03 14:45:51（台灣時間）正式發布 GitHub Release `v0.6.1-mooshieui-2.4.21`（ID 467352242），遠端 main 與 Tag 指向 `f6fdaf5b471f60bba551fadac93735ea3fcfa37e`，四項既有發布資產的遠端大小及 SHA256 均與本機一致；未重新編譯或封裝。
 
 ### 已知限制
 - Creative Tools AI 操作維持本地 ComfyUI；Colab／其他遠端 GPU 使用上游功能，未連線或進行付費算圖驗證。

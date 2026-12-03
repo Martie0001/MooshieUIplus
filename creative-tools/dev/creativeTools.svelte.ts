@@ -264,6 +264,10 @@ export class CreativeToolsController {
   }
 
   selectReference(image: OutputImage, kind: ReferenceKind = this.referencePickTarget): void {
+    if (isVideoImage(image) || generation.mode === "video") {
+      gallery.showToast("參考圖工具只支援靜態圖片，請先切換至圖片生圖模式。", "warning");
+      return;
+    }
     if (this.busy || this.referenceUploading) {
       gallery.showToast("創作工具正在處理，請稍後再更換參考圖。", "error");
       return;
@@ -429,10 +433,16 @@ export class CreativeToolsController {
         generation.positivePrompt = [plan.instructions, userPrompt].filter(Boolean).join("\n");
         this.lastReferencePrompt = plan.instructions;
       } else if (plan.route === "anima_style") {
+        if (targetTab === "current" && generation.controlnetEnabled) {
+          throw new Error("Anima 風格轉換不能與 ControlNet 姿勢並用；請使用新分頁，或先停用目前分頁的姿勢控制。");
+        }
         if (!(await checkStyleTransferNodesReady())) {
           throw new Error(
             "Anima 風格轉換需要 Untwisting RoPE 與 ImageScaleToTotalPixelsX 節點，尚未確認可用",
           );
+        }
+        if (targetTab === "current" && generation.controlnetEnabled) {
+          throw new Error("目前分頁已啟用 ControlNet；請改用新分頁。");
         }
         prepareHandoffTab();
         if (targetTab === "new" || generation.mode !== "txt2img") {
@@ -502,7 +512,11 @@ export class CreativeToolsController {
       gallery.showToast(
         `08 參考圖片已帶入${targetLabel}；` +
           (targetTab === "current"
-            ? "已保留原提示詞及姿勢設定，確認後按「生成」。"
+            ? (plan.route === "anima_style"
+              ? "Anima 風格轉換已啟用，姿勢、導引圖、放大及臉修不並用；請確認設定後按「生成」。"
+              : plan.route === "qwen_edit"
+                ? "已更新參考圖片與編輯指令，請確認目前分頁設定後按「生成」。"
+                : "請確認目前分頁的提示詞及參考設定後按「生成」。")
             : "原工作分頁保留，確認設定後按「生成」。"),
         "success",
       );
@@ -555,6 +569,10 @@ export class CreativeToolsController {
   }
 
   selectSource(image: OutputImage, tool: CreativeTool): void {
+    if (isVideoImage(image) || generation.mode === "video") {
+      gallery.showToast("創作工具只支援靜態圖片，請先切換至圖片生圖模式。", "warning");
+      return;
+    }
     if (this.busy || this.referenceUploading) {
       gallery.showToast("創作工具正在處理，請在本次工作完成後更換圖片。", "error");
       return;

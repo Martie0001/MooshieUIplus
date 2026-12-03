@@ -1,10 +1,10 @@
 {
   "id": "creative-tools",
   "name": "Creative Tools",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "releasedVersion": "1.1.1",
-  "status": "released",
+  "status": "local-development",
   "integrationSource": "dev/mooshieui-2.4.21",
   "patch": "module-manager/integrated-2.4.21.patch",
-  "description": "Creative Tools 1.1.1 (MooshieUIplus 0.6.1 / MooshieUI 2.4.21): preserves 1.1.0 features, integrates upstream Send to tab alongside Creative Tools context-menu handoffs, keeps local AI tools separated from remote/Colab workers; Phase 2-3 polish across 50 Cutout (zoom/pan, live brush cursor, hardness, 24-step undo, shortcuts), 60 Composite (canvas scale/rotate handles, live slider oninput, flipX/flipY, 7 blend modes, duplicate layer), 22 Pose (FK joint follow, horizontal mirror with L/R swap, 8 presets, current-tab handoff with 08 Reference, favorites JSON import/export), 31 Adjust (split wipe compare, gamma/vignette, 6 presets, single-param reset), 40 Comic (2x1/1x2 layouts, panel swap, bubble duplicate/bold/top tails, desktop PNG dialog), 08 Reference current-tab handoff, 11 Outpaint prompt override & 3:4/2:3 ratios, plus Pose/Comic footer layout fix."
+  "description": "Creative Tools 1.1.2 (MooshieUIplus 0.6.2 / MooshieUI 2.4.21): preserves 1.1.1 features, prevents repeated gallery handoffs and video inputs, protects existing Anima ControlNet settings, guards asynchronous tab/GPU image routing, recognizes separately launched loopback ComfyUI while keeping remote/Colab workers isolated; Phase 2-3 polish across 50 Cutout (zoom/pan, live brush cursor, hardness, 24-step undo, shortcuts), 60 Composite (canvas scale/rotate handles, live slider oninput, flipX/flipY, 7 blend modes, duplicate layer), 22 Pose (FK joint follow, horizontal mirror with L/R swap, 8 presets, current-tab handoff with 08 Reference, favorites JSON import/export), 31 Adjust (split wipe compare, gamma/vignette, 6 presets, single-param reset), 40 Comic (2x1/1x2 layouts, panel swap, bubble duplicate/bold/top tails, desktop PNG dialog), 08 Reference current-tab handoff, 11 Outpaint prompt override & 3:4/2:3 ratios, plus Pose/Comic footer layout fix."
 }
