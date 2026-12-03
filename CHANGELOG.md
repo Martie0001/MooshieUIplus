@@ -4,11 +4,39 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.1`（MooshieUI 2.4.19）；此前正式發行為 `0.5.0`，最新公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.1 適配 `2.4.19`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.5.2`（MooshieUI 2.4.19）；此前正式發行為 `0.5.1`，最新公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.5.2 適配 `2.4.19`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.5.2] — 2026-12-03（MooshieUI 2.4.19）
+
+### 新增與重構（Phase 0 + Phase 1）
+- **Creative Tools 1.0.1**：將原寫在 `GenerationPage.svelte` 的約 680 行 Creative Tools 狀態、參考圖／來源載入與 ComfyUI 執行編排抽離為獨立控制器 `src/lib/stores/creativeTools.svelte.ts`（`CreativeToolsController`），降低日後上游升版衝突風險。
+- 同步專案根目錄 `source/`、`creative-tools/dev/`、`CHANGELOG.md`、`README.md`、`NOTICE.md`、`PUBLISHING.md` 與 `manifest.json` 至 2.4.19／`0.5.2` 基線。
+
+### 修復
+- **遠端 GPU 介面開關修正**：修正 `GenerationPage.svelte` 誤傳 `localBackend={!generation.isNovelAi}` 給 `CreativeToolsPanel` 的問題，改傳 `creative.localBackend`（`!generation.isNovelAi && !models.targetIsRemote`），切換遠端 worker 時介面即正確停用本機專用 AI 操作。
+- **22 姿勢照片辨識讀取修正**：本機 ComfyUI 實機驗收發現當僅掛載 `MooshieSaveImage` 時，`/history` `outputs` 會回傳 `OpenposePreprocessor` 的 `openpose_json` 而未必出現 `PreviewAny.text`；已修正 `CreativeToolsController.detectPose()` 同時讀取 `output.text` 與 `output.openpose_json`。
+- **50 智慧去背模型提示**：實機測試本機安裝的 `Anzhc Face seg 640 v4 y11n.pt` 時僅偵測臉部區域，於 `CreativeCutoutEditor.svelte` 新增臉部偵測模型提示，避免誤以為支援全身去背。
+- Windows Module Manager 更新為 `0.5.2`（`MooshieUIplus-Manager.exe 0.5.2.0`）。
+
+### 實際驗證
+- 前端 `vite build`、`check:i18n`、`check:portals`、`svelte-check` 通過（0 errors／96 warnings）；單元與邏輯回歸測試 9/9 通過（`keyedRequestQueue` 3/3、`promptWorkflow` 5/5、`phase0-logic` 1/1）；Rust `cargo check --no-default-features --features server` 通過（0 errors／13 warnings）。
+- **Phase 1 本機 ComfyUI 實機生圖驗收（`http://127.0.0.1:18288`，ComfyUI 0.41.1，RTX 3070 Ti）**：
+  - 00 基準生圖（`zepmixilLowstep_ilv3nbf2Oriana10s.safetensors`，768×1024，8.16s）；
+  - 11 向外延伸（右擴 +25% 至 960×1024、32px 羽化，6.14s，保留區 MAD=2.44、延伸區 MAD=40.03，無明顯接縫）；
+  - 31 後製放大＋臉修（`OmniSR_X2_DIV2K`＋`MooshieFaceDetailer`，1536×2048，5.73s，眼部瑕疵修復正常）；
+  - 22 姿勢偵測＋生成：`OpenposePreprocessor` 回傳 6,287 bytes 座標經 `parseOpenPoseJson` 成功解析 1 人 15 關節；Illustrious `noob_openpose.safetensors`（19.48s）成功控制舉手姿勢；Anima `anima-lllite-pose-1.safetensors`（24.11s）執行無誤但 Turbo 低步數下引導偏弱，符合介面既有提醒；
+  - 50/60 偵測與遮罩極性：`MooshieFaceDetect`（1.05s）回傳臉部框與遮罩；`inpainting` 極性驗證保留區 MAD=2.01、重繪區 MAD=38.40；
+  - 08 參考圖 `anima_style`（`anima-turbo-v1.1`＋`RFInversion(rf_gamma_rk2)`＋`UntwistingRoPE`，29.25s）成功完成風格轉換；確認未安裝 `AnimaRefAdapter`／`IPAdapterUnifiedLoader`／`SnapRefSimple` 且未擅自下載。
+- Tauri production release build 通過（`0` 次 `cargo:rustc-cfg=dev`，ProductVersion `2.4.19`，`107,520,512 bytes`，SHA256 `66BC72E6ED29629BEB4CFCFB6B0422467729EB12325F8FD883A4F98F0B037899`）。
+- 正式本機安裝完成（`Install-MooshieUIplus.ps1` exit 0），部署後 EXE 雜湊一致，Manager `--check` exit 0（已備份 0.5.1 EXE 與舊管理器）；ComfyUI `/object_info` 28/28 必要節點載入、佇列 0/0；Windows STA UI Automation 讀取到 `MooshieUI` 主視窗共 510 個介面元素，Creative Tools 入口可見且無連線拒絕或節點缺失提示，驗收程序已結束回收。
+
+### 已知問題
+- Qwen Image Edit 多圖參考、SeedVR2 放大（缺少專用權重）、實際遠端 worker 連線與跨機乾淨安裝尚未全面驗收；選用模型未下載。
+- Anima LLLite Pose 在 Turbo 低步數下控制力較弱；TAG 第三方詞庫再散布授權限制仍適用。
 
 ## [0.5.1] — 2026-12-02（MooshieUI 2.4.19）
 

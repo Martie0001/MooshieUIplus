@@ -1,10 +1,10 @@
 {
   "id": "creative-tools",
   "name": "Creative Tools",
-  "version": "1.0.0",
-  "releasedVersion": "1.0.0",
+  "version": "1.0.1",
+  "releasedVersion": "1.0.1",
   "status": "released",
-  "integrationSource": "dev/mooshieui-2.4.16",
-  "patch": "creative-v2.4.16-100.patch",
-  "description": "Creative Tools 1.0.0 released with MooshieUIplus 0.5.0: named editable multi-project drafts in cutout, composite, comic and color adjustment, legacy draft access, cross-tool rendered PNG handoff. Release EXE built and deployed; native desktop startup and required ComfyUI nodes verified; published on GitHub. Full real-model generation quality and cross-machine installation not comprehensively verified."
+  "integrationSource": "dev/mooshieui-2.4.19",
+  "patch": "module-manager/integrated-2.4.19.patch",
+  "description": "Creative Tools 1.0.1 (MooshieUIplus 0.5.2 / MooshieUI 2.4.19): extracted CreativeToolsController from GenerationPage.svelte, fixed remote-GPU localBackend UI gating, fixed OpenposePreprocessor openpose_json fallback in detectPose(), and added face-detector notice in Cutout. Real-model local ComfyUI Phase 1 acceptance verified."
 }

@@ -349,7 +349,7 @@
         <button class="flex-1 rounded bg-indigo-600 px-2 py-2 font-medium text-white disabled:opacity-40"
           disabled={locked || !source || !inventoryReady || !detector || segmentationNodeReady === false || segmentationNodeReady === null} onclick={() => void autoCutout()}>{busy ? "處理中…" : "自動去背"}</button>
       </div>
-      <p class="text-neutral-400">{!inventoryReady ? "尚未取得模型清單。" : !segmentationModels.length ? "未找到已安裝的分割模型，手動遮罩仍可用。" : segmentationNodeReady === false ? "缺少 MooshieFaceDetect 節點或後端未連線；仍可使用手動遮罩。" : segmentationNodeReady === null ? "正在確認 MooshieFaceDetect 節點…" : "分割類別取決於選用模型；目前保留偵測到的主要主體，不會自動下載。"}</p>
+      <p class="text-neutral-400">{!inventoryReady ? "尚未取得模型清單。" : !segmentationModels.length ? "未找到已安裝的分割模型，手動遮罩仍可用。" : segmentationNodeReady === false ? "缺少 MooshieFaceDetect 節點或後端未連線；仍可使用手動遮罩。" : segmentationNodeReady === null ? "正在確認 MooshieFaceDetect 節點…" : /face/i.test(detector) ? "提醒：目前選取的模型為臉部偵測（僅保留臉部區域）；全身去背請改用 person_seg 模型或手動筆刷。" : "分割類別取決於選用模型；目前保留偵測到的主要主體，不會自動下載。"}</p>
     </section>
     <section class="space-y-2 border-t border-neutral-800 pt-3">
       <h4 class="text-sm font-semibold">2. 遮罩細修</h4>

@@ -32,7 +32,7 @@ $payload = Join-Path $root "payload\comfyui-desktop.exe"
 $settingsFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\manager-settings.json"
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
-$managerVersion = "0.5.1"
+$managerVersion = "0.5.2"
 if ($Action) {
   if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) { throw "找不到 MooshieUI 主程式。" }
   if ($Action -in @("Check","Update")) {
@@ -200,7 +200,7 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.19`nCreative Tools 1.0.0 與 LoRA Manager 1.5.1 保留本機功能，遠端 GPU 使用上游原生功能；各模組版本維持不變。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.19`nCreative Tools 1.0.1（Phase 0 控制器解耦＋Phase 1 實機驗收修正）與 LoRA Manager 1.5.1 保留本機功能，遠端 GPU 使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
@@ -208,7 +208,7 @@ foreach ($item in @(
   @("LoRA Manager","1.5.1","LoRA 多重分類、服裝與資料夾篩選、本地封面載入"),
   @("TAG Manager","1.0.1","中英 TAG 對照與提示"),
   @("Prompt Generator","1.2.0","提示詞套用、追加、還原及近期紀錄；AI 功能需另裝 Ollama"),
-  @("Creative Tools","1.0.0","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；作品管理與跨工具傳遞")
+  @("Creative Tools","1.0.1","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；控制器解耦與實機修正")
 )) {
   $row = $table.NewRow()
   $row["Name"]=$item[0];$row["ModuleVersion"]=$item[1];$row["Description"]=$item[2]
