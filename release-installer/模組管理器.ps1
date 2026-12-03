@@ -32,7 +32,7 @@ $payload = Join-Path $root "payload\comfyui-desktop.exe"
 $settingsFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\manager-settings.json"
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
-$managerVersion = "0.6.0"
+$managerVersion = "0.6.1"
 if ($Action) {
   if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) { throw "找不到 MooshieUI 主程式。" }
   if ($Action -in @("Check","Update")) {
@@ -200,7 +200,7 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.19`nCreative Tools 1.0.1（Phase 0 控制器解耦＋Phase 1 實機驗收修正）與 LoRA Manager 1.5.1 保留本機功能，遠端 GPU 使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.21`nCreative Tools 1.1.1 與 LoRA Manager 1.5.1 保留既有本機功能；遠端 GPU（含 Colab）使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
@@ -208,7 +208,7 @@ foreach ($item in @(
   @("LoRA Manager","1.5.1","LoRA 多重分類、服裝與資料夾篩選、本地封面載入"),
   @("TAG Manager","1.0.1","中英 TAG 對照與提示"),
   @("Prompt Generator","1.2.0","提示詞套用、追加、還原及近期紀錄；AI 功能需另裝 Ollama"),
-  @("Creative Tools","1.0.1","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；控制器解耦與實機修正")
+  @("Creative Tools","1.1.1","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；相容 2.4.21")
 )) {
   $row = $table.NewRow()
   $row["Name"]=$item[0];$row["ModuleVersion"]=$item[1];$row["Description"]=$item[2]
@@ -279,7 +279,7 @@ function Refresh-Info {
   if((Test-Path -LiteralPath $manifestFile) -and (Test-Path -LiteralPath $payload)){
     try{
       $m=Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8|ConvertFrom-Json
-      $localCompatible = $m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50")) -or ($m.mooshieuiVersion -eq "2.4.16" -and $version -in @("2.4.13","2.4.14","2.4.15")) -or ($m.mooshieuiVersion -eq "2.4.19" -and $version -in @("2.4.16","2.4.17","2.4.18"))
+      $localCompatible = $m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50")) -or ($m.mooshieuiVersion -eq "2.4.16" -and $version -in @("2.4.13","2.4.14","2.4.15")) -or ($m.mooshieuiVersion -eq "2.4.19" -and $version -in @("2.4.16","2.4.17","2.4.18")) -or ($m.mooshieuiVersion -eq "2.4.21" -and $version -in @("2.4.19","2.4.20"))
       if($localCompatible -and (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -eq $m.payloadSha256){
         $LocalButton.IsEnabled=$true
         $LocalStatus.Text="已找到本地套件：$($m.release)"

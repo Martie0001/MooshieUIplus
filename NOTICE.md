@@ -1,7 +1,7 @@
 # NOTICE / 第三方授權說明
 
-- MooshieUIplus 基於 MooshieUI 2.4.19（https://github.com/Mooshieblob1/MooshieUI）進行原始碼整合。
-- 本次 2.4.19 上游對應 Git commit：`68f33c8cd0a107747698d20c9b054ecaa6e1cdda`。
+- MooshieUIplus 基於 MooshieUI 2.4.21（https://github.com/Mooshieblob1/MooshieUI）進行原始碼整合。
+- 本次 2.4.21 上游對應 Git commit：`59835e7c5b00df273c02634528bbcff7c3fca88e`。
 - 上游程式使用 GNU Affero General Public License v3.0（AGPL-3.0）。隨附 `LICENSE` 並提供對應版本完整整合原始碼；發行修改版 EXE 時應讓使用者能取得該原始碼。
 - 自訂模組及整合程式碼採 AGPL-3.0 再散布；若含其他第三方素材，仍須遵守其各自授權。
 - Windows 模組管理介面參考 [bsmg/ModAssistant](https://github.com/bsmg/ModAssistant) 的 WPF/XAML 側邊導覽及模組清單版面，原作 Copyright (c) 2019–2020 Assistant，依 MIT License 使用。MIT 授權聲明與全文保留於 `release-installer/模組管理器.ps1`。原 Beat Saber／BeatMods 安裝程式及服務未嵌入 MooshieUIplus。

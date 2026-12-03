@@ -4,11 +4,31 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.6.0`（MooshieUI 2.4.19）；此前正式發行為 `0.5.2`，最新公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.0 適配 `2.4.19`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次整合版本為 `0.6.1`（MooshieUI 2.4.21）；此前正式發行為 `0.6.0`，最新公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.1 適配 `2.4.21`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.1] — 2026-12-03（MooshieUI 2.4.21）
+
+### 相容升版
+- 合併上游 2.4.20／2.4.21（8 筆提交），保留 Google Colab GPU Worker、Bearer 驗證與閒置關機、遠端模型下載、遠端診斷與逾時改善、影片模式修正、跨分頁傳圖、圖片編輯器選區移動／縮放及 NovelAI 介面修正。
+- Creative Tools 1.1.1：解決 GenerationPage 合併衝突，保留上游傳送至分頁及既有自訂工具選單；沿用 1.1.0 七項工具、作品管理、GPU／圖片資料隔離。LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0 保留原版次。
+- Module Manager 0.6.1：支援 2.4.19／2.4.20 → 2.4.21 安裝與更新，修正 Creative Tools 版本顯示；完整整合補丁及乾淨來源安裝支援 2.4.21。
+- 上游必要 ComfyUI 節點仍為 28 個，節點來源檔案未異動，按本版重新封裝及計算雜湊。
+
+### 實際驗證
+- 來源合併提交 `3beb7a9fc90800deabdb9faebb7629d5c2b0af54`，上游 `59835e7c5b00df273c02634528bbcff7c3fca88e`；完整補丁反向套用檢查通過。
+- Vite production build、i18n、portal、Svelte 型別檢查通過（0 errors／96 warnings）；相關邏輯測試 44/44 通過。
+- 隔離 Playwright 使用本版實際 dist（模擬 ComfyUI／Ollama 端點）七項 Creative Tools 流程通過：4 uploads、1 generate、擴圖提示詞覆寫正確、0 errors，已關閉本次瀏覽器和測試伺服器。
+- Rust `cargo check --no-default-features --features server` 通過（exit 0，13 warnings）；Tauri 正式 Release 建置通過（exit 0，7 warnings，`cargo:rustc-cfg=dev` 0 次），ProductVersion／FileVersion `2.4.21`，108,271,104 bytes，SHA256 `56A79837BEC406E90FCA6852AEE86C88C3B91E4857D269ADCBC3FCD77A063651`。
+- A／B 安裝包候選封裝完成，舊 2.4.19 EXE 的 `-VerifyOnly` 驗證通過且未改動原檔；Manager `0.6.1.0`，SHA256 `ED794B0D91E403271213F5ADCFB200B92E0E2C8A79D279AB2F527398BA0D100A`，`--check` exit 0。
+- 正式本機安裝完成（exit 0、部署 EXE 與建置雜湊一致），0.6.0 EXE 和管理器均已備份；本機 `/object_info` 28/28 必要節點載入、佇列 0/0；實機 Windows STA UI Automation 確認 MooshieUI 主視窗 292 個元素、162 筆不重複文字及 Creative Tools 入口。驗收後確認 `remaining_desktop=0`、`remaining_comfy_python=0`。本機驗收結果如上；正式發布狀態以本版 GitHub Release 為準。
+
+### 已知限制
+- Creative Tools AI 操作維持本地 ComfyUI；Colab／其他遠端 GPU 使用上游功能，未連線或進行付費算圖驗證。
+- Qwen 多圖參考、SeedVR2 選用權重、跨機乾淨安裝及其他既有未驗證事項仍適用；未下載模型。舊版管理器可能因版本相容白名單無法辨識新包，首次跨版使用新版完整 B ZIP。
 
 ## [0.6.0] — 2026-12-03（MooshieUI 2.4.19）
 
