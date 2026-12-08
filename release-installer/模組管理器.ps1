@@ -32,7 +32,7 @@ $payload = Join-Path $root "payload\comfyui-desktop.exe"
 $settingsFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\manager-settings.json"
 $stateFile = Join-Path $env:LOCALAPPDATA "MooshieUIplus\installed-release.json"
 $backupRoot = Join-Path $env:LOCALAPPDATA "MooshieUIplus\history\exe-backups"
-$managerVersion = "0.6.1"
+$managerVersion = "0.6.3"
 if ($Action) {
   if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) { throw "找不到 MooshieUI 主程式。" }
   if ($Action -in @("Check","Update")) {
@@ -200,7 +200,7 @@ foreach ($n in @("VersionText","IntroNav","ModsNav","AboutNav","OptionsNav","Int
   Set-Variable -Scope Script -Name $n -Value $window.FindName($n)
 }
 $window.Title = "MooshieUIplus v$managerVersion｜模組管理器"
-$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.21`nCreative Tools 1.1.2 與 LoRA Manager 1.5.2：修正本機／遠端 GPU 及分頁交接相容性；遠端 GPU（含 Colab）使用上游原生功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
+$AboutVersion.Text = "管理器：v$managerVersion；適配官方 MooshieUI：2.4.25`nCreative Tools 1.1.3 與 LoRA Manager 1.5.2：保留本機功能，隔離 Comfy Partner／Cloud 與遠端 GPU；整合上游 2.4.25 分類功能。`n更新功能：GitHub 版本比對、下載快取、安裝備份、還原。"
 $table = New-Object System.Data.DataTable
 foreach ($name in @("Name","Installed","Latest","ModuleVersion","Description")) { [void]$table.Columns.Add($name,[string]) }
 [void]$table.Columns.Add("Verified",[bool])
@@ -208,7 +208,7 @@ foreach ($item in @(
   @("LoRA Manager","1.5.2","LoRA 多重分類、作品資料夾、本地封面與遠端隔離"),
   @("TAG Manager","1.0.1","中英 TAG 對照與提示"),
   @("Prompt Generator","1.2.0","提示詞套用、追加、還原及近期紀錄；AI 功能需另裝 Ollama"),
-  @("Creative Tools","1.1.2","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；修正分頁與 GPU 交接")
+  @("Creative Tools","1.1.3","參考圖、擴圖、姿勢、後製、漫畫、去背、合成；修正分頁與 GPU 交接")
 )) {
   $row = $table.NewRow()
   $row["Name"]=$item[0];$row["ModuleVersion"]=$item[1];$row["Description"]=$item[2]
@@ -279,7 +279,7 @@ function Refresh-Info {
   if((Test-Path -LiteralPath $manifestFile) -and (Test-Path -LiteralPath $payload)){
     try{
       $m=Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8|ConvertFrom-Json
-      $localCompatible = $m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50")) -or ($m.mooshieuiVersion -eq "2.4.16" -and $version -in @("2.4.13","2.4.14","2.4.15")) -or ($m.mooshieuiVersion -eq "2.4.19" -and $version -in @("2.4.16","2.4.17","2.4.18")) -or ($m.mooshieuiVersion -eq "2.4.21" -and $version -in @("2.4.19","2.4.20"))
+      $localCompatible = $m.mooshieuiVersion -eq $version -or ($m.mooshieuiVersion -eq "2.3.51" -and $version -in @("2.3.49","2.3.50")) -or ($m.mooshieuiVersion -eq "2.4.16" -and $version -in @("2.4.13","2.4.14","2.4.15")) -or ($m.mooshieuiVersion -eq "2.4.19" -and $version -in @("2.4.16","2.4.17","2.4.18")) -or ($m.mooshieuiVersion -eq "2.4.21" -and $version -in @("2.4.19","2.4.20")) -or ($m.mooshieuiVersion -eq "2.4.25" -and $version -eq "2.4.21")
       if($localCompatible -and (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -eq $m.payloadSha256){
         $LocalButton.IsEnabled=$true
         $LocalStatus.Text="已找到本地套件：$($m.release)"
@@ -317,10 +317,17 @@ $timer.Add_Tick({
   $script:worker.Dispose();$script:worker=$null;$timer.Stop()
   $PickButton.IsEnabled=$true;$Progress.Visibility="Collapsed"
   $result=$null
-  if(Test-Path -LiteralPath $script:resultPath){try{$result=Get-Content -LiteralPath $script:resultPath -Raw -Encoding UTF8|ConvertFrom-Json}catch{}}
-  if($code -ne 0 -or -not $result){
+  $resultAttempts=15
+  for($i=0;$i -lt $resultAttempts -and -not $result;$i++){
+    if(Test-Path -LiteralPath $script:resultPath){
+      try{$result=Get-Content -LiteralPath $script:resultPath -Raw -Encoding UTF8|ConvertFrom-Json}catch{}
+    }
+    if(-not $result -and $i -lt ($resultAttempts-1)){Start-Sleep -Milliseconds 100}
+  }
+  if(-not $result){
     $errorText=if(Test-Path -LiteralPath $script:errPath){@(Get-Content -LiteralPath $script:errPath|Select-Object -Last 12)-join [Environment]::NewLine}else{""}
     if(-not $errorText -and (Test-Path -LiteralPath $script:outPath)){$errorText=@(Get-Content -LiteralPath $script:outPath|Select-Object -Last 12)-join [Environment]::NewLine}
+    if(-not $errorText){$errorText="Worker exited with code $code and did not return a valid result."}
     $Status.Text="執行失敗，請查看操作日誌。"
     [System.Windows.MessageBox]::Show($errorText,"MooshieUIplus","OK","Error")|Out-Null
   }elseif($script:actionName -eq "Check"){

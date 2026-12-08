@@ -4,11 +4,22 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.2`（MooshieUI 2.4.21），公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.2 維持 `2.4.21`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次開發候選版本為 `0.6.3`（MooshieUI 2.4.25），公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.3 候選適配 `2.4.25`，上一正式版 v0.6.2 維持 `2.4.21`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.3] — 2026-12-08（MooshieUI 2.4.25）
+
+- 整合上游 v2.4.25，保留 LoRA 類型／作品篩選、右側詳情、TAG、Prompt Generator 與 Creative Tools；合併 9 個衝突檔案。
+- Creative Tools 1.1.3：本機工具排除 Comfy Partner／Cloud；其他模組版本維持 LoRA Manager 1.5.2、TAG Manager 1.0.1、Prompt Generator 1.2.0。
+- Module Manager 0.6.3：加入 2.4.21 → 2.4.25 的本地、更新與原始碼整合相容條件；修正 GUI worker 已成功產生 `result.json` 時仍可能誤判失敗的結果讀取邏輯。舊版管理器需先更新管理器或使用完整 B 包；未驗證中間版本 2.4.22～2.4.24。
+- 前輪實際證據：41/41 相關邏輯測試、Vite production build、i18n、Portal、Svelte check（0 errors／95 warnings）通過。當輪整合補丁反向檢查、管理器 EXE 0.6.3.0 `--check` exit 0、PowerShell 安裝及管理腳本語法檢查通過。
+- 來源 staged tree `e112f197581c848beb3e9bf35cb29f888e64e151`，尚未 Commit；原始碼 1165 檔，必要節點 28 類、節點包 31 檔已計算雜湊。影片工作流依上游提示需 ComfyUI 0.46.2+。
+- Rust/Tauri optimized release 建置 exit 0（27m32s、7 warnings、無 cfg(dev)）；EXE ProductVersion／FileVersion 2.4.25、115,512,320 bytes、SHA256 `F4B331810218BB60E4D77023B4F93563DB2475199FA8C1EDB19678A2EEE29696`。本輪 Installer／Manager 修正未重新編譯 Rust。
+- 安裝與實機驗收：`-VerifyOnly` 以 PowerShell Bypass 執行 exit 0；正式本機由 2.4.21 升至 2.4.25，部署 EXE SHA256 與候選一致；`ensure_backend.ps1` 回報 `COMFY_READY_NODES_OK`，正式後端 `/object_info` 28/28、queue 0/0。主視窗 UIA 取得 775 個元素／211 個可見具名元素，LoRA、Prompt Generator、漫畫頁與反推標籤入口可見，未出現連線或必要節點錯誤。Manager GUI 完成選檔、版本辨識、本地套件辨識、確認對話框與同版本 Local 安裝，最終回報「本地整合模組已安裝。」
+- 實際影片模型推理本輪未重跑；其餘本機發布前驗收完成。
 
 ## [0.6.2] — 2026-12-03（MooshieUI 2.4.21）
 

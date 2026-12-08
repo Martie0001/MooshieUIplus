@@ -126,7 +126,7 @@ export class CreativeToolsController {
   private lastHandoffId = 0;
 
   get localBackend(): boolean {
-    return !generation.isNovelAi && !models.targetIsRemote;
+    return !generation.isNovelAi && !generation.isComfyPartner && !models.targetIsRemote;
   }
 
   get hasImage(): boolean {
