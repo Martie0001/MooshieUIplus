@@ -4,11 +4,30 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次開發候選版本為 `0.6.3`（MooshieUI 2.4.25），公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.3 候選適配 `2.4.25`，上一正式版 v0.6.2 維持 `2.4.21`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.4`（MooshieUI 2.4.27），公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.4 適配 `2.4.27`，上一正式版 v0.6.3 維持 `2.4.25`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.4] — 2026-12-15（MooshieUI 2.4.27）
+
+### 新增與修復
+- 上游 2.4.26：原生 INT8/ConvRot UNETLoader、舊量化 metadata 相容、ComfyUI 基準 v0.47.0、serde_json 安全更新。
+- 上游 2.4.27：更新鎖競爭、更新中誤報啟動失敗、中斷恢復與更新進度、關閉視窗卡死修復。
+- 四個原有模組保留；Module Manager 0.6.4 加入 2.4.25 → 2.4.27 的安裝器、GitHub 更新及乾淨來源整合。
+- 節點包維持 28 個必要類別、32 檔案；新增 int8_compat.py 並重新計算雜湊。
+
+### 實際驗證
+- 整合補丁 59 檔，0 合併衝突，反向檢查通過；source tree `6e604f6a1ea3e6826549ea8137fd6951c3f5b21e`，1168 個原始碼檔案。
+- 61/61 邏輯測試，Vite production、12 語系 i18n parity（6308 keys）、Portal、Svelte check（0 errors／95 warnings）通過。
+- Rust/Tauri release optimized（12m37s，7 warnings，無 cfg(dev)），EXE 2.4.27／113,761,792 bytes，SHA256 `3AC297BB5EA2B4B3E5F0F87D5212BA80C9D124BD7B212281FB5930E5E91D41E4`。
+- 本機 ComfyUI 0.41.1 → 0.47.0，PyTorch 2.11.0+cu128 保留，九個依賴套件更新；正式後端 28/28 必要節點、queue 0/0。
+- 安裝器 VerifyOnly、正式 EXE 2.4.25 → 2.4.27、Module Manager 0.6.4.0（--check exit 0）、主視窗 UIA 387 元素／151 個可見具名元素、無啟動或連線錯誤；測試視窗正常關閉。
+
+### 已知限制
+- 未重跑實際模型 GPU 推理、完整 Creative Tools 實機互動、Manager GUI 端到端安裝與其他電腦乾淨安裝；上游指定 ComfyUI v0.47.0，B 包不包含整套後端。
+- 第三方 TAG 資料再散布權利尚待確認；未新增私人資料或模型權重。
 
 ## [0.6.3] — 2026-12-08（MooshieUI 2.4.25）
 
