@@ -1,20 +1,13 @@
-# MooshieUIplus v0.6.1｜Windows 模組管理器（MooshieUI 2.4.21）
+# MooshieUIplus v0.6.5｜Windows 模組管理器（MooshieUI 2.4.30）
 
-本版為 MooshieUI 2.4.21 相容升級，提供 **Creative Tools 1.1.1**，完整保留 1.1.0 七項工具及官方新版跨分頁傳圖、圖片編輯器與 Colab GPU 功能。其他模組維持 LoRA Manager 1.5.1、TAG Manager 1.0.1、Prompt Generator 1.2.0。管理器版本為 0.6.1，支援 2.4.19／2.4.20 → 2.4.21 的本地升級、Windows `mooshieui://` Deep Link、備份及還原。舊版管理器的相容版本白名單可能不會辨識新包；首次跨版請使用新版 B 包。
+支援現有 2.4.27 → 2.4.30；保留 LoRA Manager 1.5.2、TAG Manager 1.0.1、Prompt Generator 1.2.0 和 Creative Tools 1.1.3。四個模組整合於共用 EXE，非熱插拔外掛。
 
 ## 使用方式
 
-安裝前先確認使用者同意並已備份既有版本。完整解壓 B Windows ZIP，雙擊 `MooshieUIplus-Manager.exe`，選擇已正常運作的 MooshieUI `comfyui-desktop.exe`。關閉 MooshieUI 並確認 ComfyUI 生圖佇列為空，再使用「本地套件安裝」。備份及還原依現有管理器機制執行。正式發布後，「檢查 GitHub 並更新」會比對雜湊，只有變動才下載相應包；不靜默更新。舊版 VBS 只保留相容用途。
+完整解壓 B Windows ZIP，雙擊 `MooshieUIplus-Manager.exe`，選擇既有 `comfyui-desktop.exe`。關閉主程式且確認生成佇列空閒後，使用本地套件安裝。管理器核對 SHA256、備份並提供還原。GitHub 檢查與更新由使用者確認，非靜默更新。首次跨版請使用新版 Manager 或完整 B 包；VBS 僅供相容。
 
-Windows 10／11、.NET Framework 4.x／WPF、PowerShell 5.1、WebView2 必須可用。不需 Node.js、Rust 或 C++ 編譯環境；未簽章的管理器 EXE 應核對雜湊。B 版不是完整 ComfyUI 安裝器，也不會自動安裝選用模型或升級後端。Prompt Generator AI 功能需另備 Ollama 及聊天模型。
+Windows 10／11、.NET Framework 4.x／WPF、PowerShell 5.1、WebView2；B 不需編譯工具。管理器未簽章，請核對雜湊。Prompt Generator AI 功能需另備 Ollama 及聊天模型。
 
-## 本次實測與限制
+本版正式環境驗證 ComfyUI 0.49.0；B 包不含整套後端，不自動下載選用模型。28 個必要節點及配套原始碼依當版 manifest 驗證。模型推理與跨機乾淨安裝未重新實測。保留使用者設定、模型、LoRA、圖片及 Profile。授權資訊見 NOTICE.md，變更及驗證見 CHANGELOG.md。
 
-- v0.6.0 已完成本機 GUI／ComfyUI 驗收、隔離 Playwright 七工具流程及既有 GPU 算圖驗證；v0.6.1 的實際驗收範圍以本次 CHANGELOG 為準，不以先前結果替代新版驗收。
-- 遠端 GPU 沿用上游原生 LoRA 選擇器；Creative Tools AI 操作限本地 ComfyUI，已修正切換遠端 worker 時的介面狀態傳遞。遠端實際連線行為未驗證。
-- AnimaRefAdapter、IPAdapter Plus、相容 CLIP ViT-H／Adapter 權重及 SeedVR2 選用模型仍有缺件；本版不附私人模型，未下載選用模型。
-- 2.4.21 的 28 個必要 ComfyUI 節點與配套節點資源成套封裝；啟動器按 manifest 和實際節點載入狀態判斷，不以 HTTP 200 取代。
-- 保留原有安裝／還原相容範圍及使用者設定、模型、LoRA、圖片、Profile。私有 TAG 詞庫不隨包附帶；第三方授權詳見 NOTICE.md。
-- 四個模組共用 EXE，並非熱插拔外掛。Qwen 多圖參考與跨機乾淨安裝尚未全面驗收。
-
-GitHub：<https://github.com/Martie0001/MooshieUIplus>；最新發布版及 SHA256 請以 GitHub Releases 為準。請保留 LICENSE、NOTICE.md、CHANGELOG.md。
+GitHub：<https://github.com/Martie0001/MooshieUIplus>。

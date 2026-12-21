@@ -1,19 +1,20 @@
 {
-    "release":  "v0.6.4",
+    "release":  "v0.6.5",
     "package":  "A-full-source",
     "status":  "release",
-    "mooshieuiVersion":  "2.4.27",
-    "upstreamCommit":  "db33ca02c79baa48f637d541d0e0f360487e820e",
-    "sourceCommit":  null,
-    "sourceTree":  "6e604f6a1ea3e6826549ea8137fd6951c3f5b21e",
-    "baseCommit":  "db33ca02c79baa48f637d541d0e0f360487e820e",
-    "integratedPatchSha256":  "9323B2D5B1E1429FA6C3E337432A9B11D47C3FCBFB9F974D724AB2A93D2ABF97",
-    "sourceFileCount":  1168,
+    "mooshieuiVersion":  "2.4.30",
+    "comfyuiVersion":  "0.49.0",
+    "upstreamCommit":  "93427e913410c4b66a0f4bdbe7f25d3b1fc6b4b7",
+    "sourceCommit":  "0d958f26b5ef169e3c2dda875de36264b6c1ac25",
+    "sourceTree":  "700b865abada606c572aa0c282ec7c7a0144f7ee",
+    "baseCommit":  "93427e913410c4b66a0f4bdbe7f25d3b1fc6b4b7",
+    "integratedPatchSha256":  "8A753809E48654FEF40627E01B555A0564FDC3770C58E0835A4103C24EB355F6",
+    "sourceFileCount":  1246,
     "modules":  [
                     "lora-manager 1.5.2",
                     "tag-manager 1.0.1",
                     "prompt-generator 1.2.0",
                     "creative-tools 1.1.3"
                 ],
-    "suiteVersion":  "0.6.4"
+    "suiteVersion":  "0.6.5"
 }

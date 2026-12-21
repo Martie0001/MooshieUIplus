@@ -4,11 +4,26 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.4`（MooshieUI 2.4.27），公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.4 適配 `2.4.27`，上一正式版 v0.6.3 維持 `2.4.25`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.5`（MooshieUI 2.4.30），公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.5 適配 `2.4.30`，上一正式版 v0.6.4 維持 `2.4.27`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.5] — 2026-12-21（MooshieUI 2.4.30）
+
+### 新增與修復
+- 整合 MooshieUI 2.4.30，保留四個既有模組；原生 Live Logs 與自訂入口共存。
+- Module Manager 0.6.5 與安裝器、來源整合白名單支援 2.4.27 → 2.4.30。以新版 28 個必要節點及當版來源重新封裝。
+- 本機 ComfyUI 0.49.0，frontend 1.61.21；新增 43 個節點，移除兩個舊 Runway 類別。
+
+### 實際驗證
+- 合併 59 檔、無未解決衝突；780/780 測試通過；Vite、i18n（6434 keys）、Portal、Svelte check、Rust server check 與 Tauri release 建置通過。
+- 本機正式 EXE 2.4.30 SHA256 `DE583988F6DFC3F2FFB42676DD0535550C685AF36CB20AB08E93D8EEDC171EA2`；GUI 985 元素／184 可見具名元素，無錯誤標籤；ComfyUI 28/28 必要節點、1336 個可用節點、佇列 0/0；設定、啟動腳本及模型路徑未變更。
+- 來源 commit `0d958f26b5ef169e3c2dda875de36264b6c1ac25`、tree `700b865abada606c572aa0c282ec7c7a0144f7ee`，1246 個 tracked 檔案。
+
+### 已知限制
+- B 包不含完整 ComfyUI 後端；建議 0.49.0。GPU 模型推理、跨機乾淨安裝及所有工具實機互動未重跑；PyTorch cu128 保留，CUDA 13 最佳化路徑未啟用。第三方 TAG 詞庫再散布權利仍待確認；未加入私人模型或設定。
 
 ## [0.6.4] — 2026-12-15（MooshieUI 2.4.27）
 
