@@ -1,6 +1,6 @@
-# MooshieUIplus v0.6.5｜Windows 模組管理器（MooshieUI 2.4.30）
+# MooshieUIplus v0.6.6｜Windows 模組管理器（MooshieUI 2.4.31）
 
-支援現有 2.4.27 → 2.4.30；保留 LoRA Manager 1.5.2、TAG Manager 1.0.1、Prompt Generator 1.2.0 和 Creative Tools 1.1.3。四個模組整合於共用 EXE，非熱插拔外掛。
+支援現有 2.4.30 → 2.4.31；保留 LoRA Manager 1.5.2、TAG Manager 1.0.1、Prompt Generator 1.2.0 和 Creative Tools 1.1.3。四個模組整合於共用 EXE，非熱插拔外掛。
 
 ## 使用方式
 
@@ -8,6 +8,6 @@
 
 Windows 10／11、.NET Framework 4.x／WPF、PowerShell 5.1、WebView2；B 不需編譯工具。管理器未簽章，請核對雜湊。Prompt Generator AI 功能需另備 Ollama 及聊天模型。
 
-本版正式環境驗證 ComfyUI 0.49.0；B 包不含整套後端，不自動下載選用模型。28 個必要節點及配套原始碼依當版 manifest 驗證。模型推理與跨機乾淨安裝未重新實測。保留使用者設定、模型、LoRA、圖片及 Profile。授權資訊見 NOTICE.md，變更及驗證見 CHANGELOG.md。
+本版正式環境驗證 ComfyUI 0.50.0；B 包不含整套後端，不自動下載選用模型。29 個必要節點及配套原始碼依當版 manifest 驗證。模型推理與跨機乾淨安裝未重新實測。保留使用者設定、模型、LoRA、圖片及 Profile。授權資訊見 NOTICE.md，變更及驗證見 CHANGELOG.md。
 
 GitHub：<https://github.com/Martie0001/MooshieUIplus>。

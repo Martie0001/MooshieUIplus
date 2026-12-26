@@ -1,20 +1,20 @@
 {
-    "release":  "v0.6.5",
-    "package":  "A-full-source",
-    "status":  "release",
-    "mooshieuiVersion":  "2.4.30",
-    "comfyuiVersion":  "0.49.0",
-    "upstreamCommit":  "93427e913410c4b66a0f4bdbe7f25d3b1fc6b4b7",
-    "sourceCommit":  "0d958f26b5ef169e3c2dda875de36264b6c1ac25",
-    "sourceTree":  "700b865abada606c572aa0c282ec7c7a0144f7ee",
-    "baseCommit":  "93427e913410c4b66a0f4bdbe7f25d3b1fc6b4b7",
-    "integratedPatchSha256":  "8A753809E48654FEF40627E01B555A0564FDC3770C58E0835A4103C24EB355F6",
-    "sourceFileCount":  1246,
-    "modules":  [
-                    "lora-manager 1.5.2",
-                    "tag-manager 1.0.1",
-                    "prompt-generator 1.2.0",
-                    "creative-tools 1.1.3"
-                ],
-    "suiteVersion":  "0.6.5"
+  "release": "v0.6.6",
+  "package": "A-full-source",
+  "status": "release",
+  "mooshieuiVersion": "2.4.31",
+  "comfyuiVersion": "0.50.0",
+  "upstreamCommit": "5f1406c12189b8a77986c4a43afc702bf733546a",
+  "sourceCommit": "9dfe10e25a85537f40221eee88206c93cc9f7b80",
+  "sourceTree": "32a39a9e176162efaa5d0682c2d37ec928f1a798",
+  "baseCommit": "5f1406c12189b8a77986c4a43afc702bf733546a",
+  "integratedPatchSha256": "9BD3873F54E975F19F1FE44A24ED798E1E29382A7BBB1EE83D2AA3706C829F4E",
+  "sourceFileCount": 1249,
+  "modules": [
+    "lora-manager 1.5.2",
+    "tag-manager 1.0.1",
+    "prompt-generator 1.2.0",
+    "creative-tools 1.1.3"
+  ],
+  "suiteVersion": "0.6.6"
 }

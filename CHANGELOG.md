@@ -4,11 +4,27 @@
 
 ## 版本規則
 
-- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.5`（MooshieUI 2.4.30），公開版本以 GitHub Releases 為準。
-- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.5 適配 `2.4.30`，上一正式版 v0.6.4 維持 `2.4.27`。
+- **MooshieUIplus 版本**：`MAJOR.MINOR.PATCH`，本次版本為 `0.6.6`（MooshieUI 2.4.31），公開版本以 GitHub Releases 為準。
+- **官方 MooshieUI 版本**：獨立標示上游版本，本次 v0.6.6 適配 `2.4.31`，上一正式版 v0.6.5 對應 `2.4.30`。
 - **模組版本**：沿用各模組 `dev/version.json`，僅在該模組實際有變更時提升；沒有修改的模組不虛增版次。
 - **GitHub Release**：每次發布使用新的、不可覆寫的標籤；標籤與下載包必須對應同一份測試過的程式碼及修正紀錄。
 - **驗收**：區分「原始碼已修改」、「本地測試通過」、「已發布 GitHub」與「使用者電腦驗證」；不得互相代替。
+
+## [0.6.6] — 2026-12-26（MooshieUI 2.4.31）
+
+### 新增與修復
+- 整合上游 2.4.31：SnapRef v3、Role Ref KV、MiniMax H3 參考影片及介面更新，保留四個既有模組。圖庫整列操作保留自訂右鍵入口。
+- Module Manager 0.6.6、安裝器及來源補丁支援 2.4.30 → 2.4.31；節點清單增加 `MooshieLoadReferenceVideo`，共 29 個必要節點。
+- 本機 ComfyUI 從 0.49.0 升至 0.50.0，保留 PyTorch 2.11.0+cu128、模型與設定。
+
+### 實際驗證
+- Vite、i18n、Portal 與 Svelte check 完成，0 errors／96 warnings；圖庫、LoRA、提示詞、姿勢及漫畫等 10 組邏輯測試檔通過。
+- Tauri optimized release 建置成功；正式 EXE 2.4.31 SHA256 `635DD2B94CC538D726F2E3FEA5F827825477C531DFFCAD9627B5C224195C67D6`。安裝器 VerifyOnly 成功，本機正式安裝完成。
+- 隔離 CPU 後端與正式後端皆載入 29/29 必要節點；正式後端 1,368 個節點、佇列 0/0。主視窗 UIA 可讀取 448 個元素及 Creative Tools 入口；Manager EXE --check 通過。
+- 整合來源 commit `9dfe10e25a85537f40221eee88206c93cc9f7b80`，tree `32a39a9e176162efaa5d0682c2d37ec928f1a798`；整合補丁反向檢查通過。
+
+### 已知限制
+- 本輪未實測 GPU 生圖、各工具完整 GUI 互動、其他電腦乾淨安裝或 Manager GUI 端到端安裝。B 包不含完整 ComfyUI 後端，建議 0.50.0。TAG 詞庫第三方再散布權利仍待確認。
 
 ## [0.6.5] — 2026-12-21（MooshieUI 2.4.30）
 
